@@ -550,14 +550,17 @@ class StageHipace(Stage):
         # prepare to read simulation data
         source_path = tmpfolder + 'diags/hdf5/'
         ts = OpenPMDTimeSeries(source_path)
+
+        # support both single-diagnostic ('Ez') and multi-diagnostic ('Ez_lev0x') naming
+        suffix = '_lev0x' if 'Ez_lev0x' in ts.avail_fields else ''
         
         # extract initial on-axis wakefield
-        Ez0, metadata0 = ts.get_field(field='Ez', slice_across=['x'], iteration=min(ts.iterations))
+        Ez0, metadata0 = ts.get_field(field='Ez' + suffix, slice_across=['x'], iteration=min(ts.iterations))
         self.initial.plasma.wakefield.onaxis.zs = metadata0.z
         self.initial.plasma.wakefield.onaxis.Ezs = Ez0
         
         # extract final on-axis wakefield
-        Ez, metadata = ts.get_field(field='Ez', slice_across=['x'], iteration=max(ts.iterations))
+        Ez, metadata = ts.get_field(field='Ez' + suffix, slice_across=['x'], iteration=max(ts.iterations))
         self.final.plasma.wakefield.onaxis.zs = metadata.z
         self.final.plasma.wakefield.onaxis.Ezs = Ez
         
@@ -567,17 +570,17 @@ class StageHipace(Stage):
             middle_step = ts.iterations[np.argmin(abs(ts.iterations - int(max(ts.iterations)/2)))]
             
             # extract middle on-axis wakefield
-            Ez, metadata = ts.get_field(field='Ez', slice_across=['x'], iteration=middle_step)
+            Ez, metadata = ts.get_field(field='Ez' + suffix, slice_across=['x'], iteration=middle_step)
             self.middle.plasma.wakefield.onaxis.zs = metadata.z
             self.middle.plasma.wakefield.onaxis.Ezs = Ez
     
             # extract middle beam density
-            jz0_beam, metadata0_beam = ts.get_field(field='jz_beam', iteration=middle_step)
+            jz0_beam, metadata0_beam = ts.get_field(field='jz_beam' + suffix, iteration=middle_step)
             self.middle.beam.density.extent = metadata0_beam.imshow_extent[[2,3,0,1]]
             self.middle.beam.density.rho = -jz0_beam.T/(SI.c*SI.e)
     
             # extract middle plasma density
-            rho_plasma, metadata_plasma = ts.get_field(field='rho', iteration=middle_step)
+            rho_plasma, metadata_plasma = ts.get_field(field='rho' + suffix, iteration=middle_step)
             self.middle.plasma.density.extent = metadata_plasma.imshow_extent[[2,3,0,1]]
             self.middle.plasma.density.rho = -(rho_plasma.T/SI.e-self.plasma_density)
 
@@ -585,22 +588,22 @@ class StageHipace(Stage):
             self.middle.n_step = middle_step
             
         # extract initial plasma density
-        rho0_plasma, metadata0_plasma = ts.get_field(field='rho', iteration=min(ts.iterations))
+        rho0_plasma, metadata0_plasma = ts.get_field(field='rho' + suffix, iteration=min(ts.iterations))
         self.initial.plasma.density.extent = metadata0_plasma.imshow_extent[[2,3,0,1]]
         self.initial.plasma.density.rho = -(rho0_plasma.T/SI.e-self.plasma_density)
  
         # extract initial beam density
-        jz0_beam, metadata0_beam = ts.get_field(field='jz_beam', iteration=min(ts.iterations))
+        jz0_beam, metadata0_beam = ts.get_field(field='jz_beam' + suffix, iteration=min(ts.iterations))
         self.initial.beam.density.extent = metadata0_beam.imshow_extent[[2,3,0,1]]
         self.initial.beam.density.rho = -jz0_beam.T/(SI.c*SI.e)
 
         # extract final plasma density
-        rho_plasma, metadata_plasma = ts.get_field(field='rho', iteration=max(ts.iterations))
+        rho_plasma, metadata_plasma = ts.get_field(field='rho' + suffix, iteration=max(ts.iterations))
         self.final.plasma.density.extent = metadata_plasma.imshow_extent[[2,3,0,1]]
         self.final.plasma.density.rho = -(rho_plasma.T/SI.e-self.plasma_density)
 
         # extract final beam density
-        jz_beam, metadata_beam = ts.get_field(field='jz_beam', iteration=max(ts.iterations))
+        jz_beam, metadata_beam = ts.get_field(field='jz_beam' + suffix, iteration=max(ts.iterations))
         self.final.beam.density.extent = metadata_beam.imshow_extent[[2,3,0,1]]
         self.final.beam.density.rho = -jz_beam.T/(SI.c*SI.e)
         

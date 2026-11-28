@@ -2205,8 +2205,12 @@ class Stage(Trackable, CostModeled):
                 Is = self.initial.beam.current.Is
                 z_mid = zs_I.max()-(zs_I.max()-zs_I.min())*0.3
                 z_beam = zs_I[np.abs(Is[zs_I < z_mid]).argmax()]
-                Ez_driver = Ezs0[zs0 > z_mid].max()
                 Ez_beam = np.interp(z_beam, zs0, Ezs0)
+                try:
+                    Ez_driver = Ezs0[zs0 > z_mid].max()
+                except Exception as e:
+                    print(e)
+                    Ez_driver = Ez_beam
                 Ezmax = 2.3*1.7*np.max([np.abs(Ez_driver), np.abs(Ez_beam)])
             
             # plot on-axis wakefield and axes
