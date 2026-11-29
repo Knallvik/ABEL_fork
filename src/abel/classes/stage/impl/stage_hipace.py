@@ -113,7 +113,7 @@ class StageHipace(Stage):
     .. [1] HiPACE++ User Guide, https://hipace.readthedocs.io/
     """
     
-    def __init__(self, length=None, nom_energy_gain=None, plasma_density=None, driver_source=None, ramp_beta_mag=None, keep_data=False, save_drivers=False, output=None, ion_motion=True, ion_species='H', beam_ionization=True, radiation_reaction=False, num_nodes=1, num_cell_xy=511, driver_only=False, plasma_density_from_file=None, no_plasma=False, external_focusing=False, mesh_refinement=True, do_spin_tracking=False, run_path=None):
+    def __init__(self, length=None, nom_energy_gain=None, plasma_density=None, driver_source=None, ramp_beta_mag=None, keep_data=False, save_drivers=False, output=None, ion_motion=True, ion_species='H', beam_ionization=True, radiation_reaction=False, num_nodes=1, num_cell_xy=511, driver_only=False, plasma_density_from_file=None, no_plasma=False, external_focusing=False, external_focusing_longitudinal=0, mesh_refinement=True, do_spin_tracking=False, test_particle_source=None, run_path=None):
         """
         The constructor for the ``StageHipace`` class.
 
@@ -213,9 +213,15 @@ class StageHipace(Stage):
         self.save_drivers = save_drivers
         self.no_plasma = no_plasma
 
-        # external focusing (APL-like) [T/m]
+        # test particle
+        self.test_particle_source = test_particle_source
+        self.test_particle_evolution = SimpleNamespace()
+        self.test_particle = None
+
+        # external focusing (APL-like radial gradient [T/m] and longitudinal solenoid Bz [T])
         self.external_focusing = external_focusing
         self._external_focusing_gradient = None
+        self.external_focusing_longitudinal = external_focusing_longitudinal
 
         # plasma profile
         self.plasma_profile = SimpleNamespace()
@@ -232,6 +238,14 @@ class StageHipace(Stage):
 
         # other
         self.run_path = run_path
+
+    @property
+    def external_focusing_radial(self):
+        return self.external_focusing
+
+    @external_focusing_radial.setter
+    def external_focusing_radial(self, value):
+        self.external_focusing = value
         
 
     def track(self, beam_incoming, savedepth=0, runnable=None, verbose=False):
@@ -260,35 +274,54 @@ class StageHipace(Stage):
         if not os.path.exists(tmpfolder):
             os.mkdir(tmpfolder)
         
-        # generate driver
-        driver_incoming = self.track_driver_source()
+        # generate driver (in single-beam driver_only mode with no driver_source, track beam_incoming directly)
+        if self.driver_only and self.driver_source is None:
+            driver_incoming = beam_incoming
+        else:
+            driver_incoming = self.track_driver_source()
 
         # Set ramp lengths, nominal energies, nominal energy gains
         # and flattop nominal energy if not already done
         self._prepare_ramps()
         self._make_ramp_profile(tmpfolder)
         
-        # set external focusing
-        if self.external_focusing == False:
+        # set external focusing (supports bool for auto-matched 1 half-oscillation or numeric gradient [T/m])
+        if isinstance(self.external_focusing, (bool, np.bool_)):
+            if not self.external_focusing:
+                self._external_focusing_gradient = 0
+            elif self._external_focusing_gradient is None:
+                num_half_oscillations = 1
+                driver_energy = self.driver_source.energy if self.driver_source is not None else driver_incoming.energy()
+                self._external_focusing_gradient = driver_energy/SI.c*(num_half_oscillations*np.pi/self.get_length())**2  # [T/m]
+        elif self.external_focusing is None:
             self._external_focusing_gradient = 0
-        if self.external_focusing == True and self._external_focusing_gradient is None:
-            num_half_oscillations = 1
-            self._external_focusing_gradient = self.driver_source.energy/SI.c*(num_half_oscillations*np.pi/self.get_length())**2  # [T/m]
+        else:
+            self._external_focusing_gradient = float(self.external_focusing)
         
         beam0 = beam_incoming
         driver0 = driver_incoming
         
         # SAVE BEAMS TO BE USED IN HiPACE++ SIMULATION
         
-        # saving beam to temporary folder
+        # saving beam to temporary folder (skipped in driver_only mode since HiPACE++ ignores it)
         filename_beam = 'beam.h5'
         path_beam = tmpfolder + filename_beam
-        beam0.save(filename = path_beam)
+        if not self.driver_only:
+            beam0.save(filename = path_beam)
         
         # produce and save drive beam
         filename_driver = 'driver.h5'
         path_driver = tmpfolder + filename_driver
         driver0.save(filename = path_driver, beam_name = 'driver')
+
+        # produce and save optional single test particle
+        if self.test_particle_source is not None:
+            test_particle0 = self.test_particle_source.track()
+            filename_test_particle = 'test_particle.h5'
+            path_test_particle = tmpfolder + filename_test_particle
+            test_particle0.save(filename = path_test_particle, beam_name = 'test_particle')
+        else:
+            filename_test_particle = None
 
         # make directory
         if self.plasma_density_from_file is not None:
@@ -325,7 +358,10 @@ class StageHipace(Stage):
             num_cell_z = round((box_max_z-box_min_z)/dr)
         
         # calculate the time step
-        beta_matched = np.sqrt(2*min(beam0.gamma(),driver0.gamma()/2))/k_p(self.plasma_density)
+        if self.driver_only:
+            beta_matched = np.sqrt(2*(driver0.gamma()/2))/k_p(self.plasma_density)
+        else:
+            beta_matched = np.sqrt(2*min(beam0.gamma(),driver0.gamma()/2))/k_p(self.plasma_density)
         dz = beta_matched/20
         
         # convert to number of steps (and re-adjust timestep to be divisible)
@@ -352,7 +388,7 @@ class StageHipace(Stage):
         # input file
         filename_input = 'input_file_stage' + str(self.stage_number)
         path_input = tmpfolder + filename_input
-        hipace_write_inputs(path_input, filename_beam, filename_driver, self.plasma_density, self.num_steps, time_step, box_range_z, box_size_xy, ion_motion=self.ion_motion, ion_species=self.ion_species, beam_ionization=self.beam_ionization, radiation_reaction=self.radiation_reaction, output_period=output_period, num_cell_xy=self.num_cell_xy, num_cell_z=num_cell_z, driver_only=self.driver_only, density_table_file=density_table_file, no_plasma=self.no_plasma, external_focusing_gradient=self._external_focusing_gradient, mesh_refinement=self.mesh_refinement, do_spin_tracking=self.do_spin_tracking)
+        hipace_write_inputs(path_input, filename_beam, filename_driver, self.plasma_density, self.num_steps, time_step, box_range_z, box_size_xy, ion_motion=self.ion_motion, ion_species=self.ion_species, beam_ionization=self.beam_ionization, radiation_reaction=self.radiation_reaction, output_period=output_period, num_cell_xy=self.num_cell_xy, num_cell_z=num_cell_z, driver_only=self.driver_only, density_table_file=density_table_file, no_plasma=self.no_plasma, external_focusing_gradient=self._external_focusing_gradient, external_focusing_longitudinal=self.external_focusing_longitudinal, mesh_refinement=self.mesh_refinement, do_spin_tracking=self.do_spin_tracking, filename_test_particle=filename_test_particle)
         
         
         ## RUN SIMULATION
@@ -362,9 +398,13 @@ class StageHipace(Stage):
         hipace_write_jobscript(filename_job_script, filename_input, num_nodes=self.num_nodes)
         
         # run HiPACE++
-        beam, driver = hipace_run(filename_job_script, self.num_steps)
+        if self.test_particle_source is not None:
+            beam, driver, test_particle = hipace_run(filename_job_script, self.num_steps, load_test_particle=True)
+            self.test_particle = test_particle
+        else:
+            beam, driver = hipace_run(filename_job_script, self.num_steps)
         if self.driver_only:
-            beam = beam0
+            beam = copy.deepcopy(driver)
         
         ## ADD METADATA
         
@@ -398,17 +438,21 @@ class StageHipace(Stage):
         beam_outgoing.remove_halo_particles()
 
         # extract insitu diagnostics and wakefield data
+        # (extract test particle before __extract_evolution moves insitu_path when keep_data=True)
+        self.__extract_test_particle_evolution(tmpfolder, beam0)
         self.__extract_evolution(tmpfolder, beam0, runnable)
         self.__extract_initial_middle_and_final_step(tmpfolder, beam0, runnable)
         
         # delete temp folder
         shutil.rmtree(tmpfolder)
         
-        # calculate efficiency
-        self.calculate_efficiency(beam_incoming, driver_incoming, beam_outgoing, driver_outgoing)
-        
-        # save current profile
-        self.calculate_beam_current(beam_incoming, driver_incoming, beam_outgoing, driver_outgoing)
+        # calculate efficiency & current profile
+        if self.driver_only:
+            self.calculate_efficiency(None, driver_incoming, None, driver_outgoing)
+            self.calculate_beam_current(None, driver_incoming, None, driver_outgoing)
+        else:
+            self.calculate_efficiency(beam_incoming, driver_incoming, beam_outgoing, driver_outgoing)
+            self.calculate_beam_current(beam_incoming, driver_incoming, beam_outgoing, driver_outgoing)
 
         # return the beam (and optionally the driver)
         if self._return_tracked_driver:
@@ -531,6 +575,8 @@ class StageHipace(Stage):
                 self.evolution.beam = evol
             elif bunch == 'driver':
                 self.evolution.driver = evol
+                if self.driver_only:
+                    self.evolution.beam = evol
             
             # TODO: add divergences
             # TODO: add beta functions, alpha functions
@@ -541,6 +587,29 @@ class StageHipace(Stage):
         if self.keep_data:
             destination_path = runnable.shot_path() + 'stage_' + str(beam0.stage_number) + os.sep + 'insitu'
             shutil.move(insitu_path, destination_path)
+
+    def __extract_test_particle_evolution(self, tmpfolder, beam0):
+        if self.test_particle_source is None:
+            return
+
+        from abel.wrappers.hipace import read_insitu_diagnostics
+
+        insitu_path = tmpfolder + 'diags/insitu/'
+        insitu_file = insitu_path + 'reduced_test_particle.*.txt'
+
+        # extract in-situ data
+        all_data = read_insitu_diagnostics.read_file(insitu_file)
+        average_data = all_data['average']
+
+        # store variables
+        self.test_particle_evolution.location = beam0.location + all_data['time']*SI.c
+        self.test_particle_evolution.charge = read_insitu_diagnostics.total_charge(all_data)
+        self.test_particle_evolution.energy = read_insitu_diagnostics.energy_mean_eV(all_data)
+        self.test_particle_evolution.z = average_data['[z]']
+        self.test_particle_evolution.x = average_data['[x]']
+        self.test_particle_evolution.y = average_data['[y]']
+        self.test_particle_evolution.xp = average_data['[ux]']/average_data['[uz]']
+        self.test_particle_evolution.yp = average_data['[uy]']/average_data['[uz]']
         
         
     def __extract_initial_middle_and_final_step(self, tmpfolder, beam0, runnable):
@@ -553,59 +622,62 @@ class StageHipace(Stage):
 
         # support both single-diagnostic ('Ez') and multi-diagnostic ('Ez_lev0x') naming
         suffix = '_lev0x' if 'Ez_lev0x' in ts.avail_fields else ''
+        has_yz = ('rho_lev0y' in ts.avail_fields and 'jz_beam_lev0y' in ts.avail_fields)
+
+        def _orient_to_transverse_z(field_arr, meta):
+            if meta.axes.get(0) == 'z':
+                return field_arr.T, meta.imshow_extent[[2, 3, 0, 1]]
+            return field_arr, meta.imshow_extent
+
+        def _extract_step_densities(step_struct, iteration):
+            # xz plane (lev0x or single diagnostic)
+            rho_p, meta_p = ts.get_field(field='rho' + suffix, iteration=iteration)
+            rho_p, ext_p = _orient_to_transverse_z(rho_p, meta_p)
+            step_struct.plasma.density.extent = ext_p
+            step_struct.plasma.density.rho = -(rho_p/SI.e - self.plasma_density)
+
+            jz_b, meta_b = ts.get_field(field='jz_beam' + suffix, iteration=iteration)
+            jz_b, ext_b = _orient_to_transverse_z(jz_b, meta_b)
+            step_struct.beam.density.extent = ext_b
+            step_struct.beam.density.rho = -jz_b/(SI.c*SI.e)
+
+            # yz plane (lev0y, when available)
+            if has_yz:
+                rho_py, meta_py = ts.get_field(field='rho_lev0y', iteration=iteration)
+                rho_py, ext_py = _orient_to_transverse_z(rho_py, meta_py)
+                step_struct.plasma.density_yz.extent = ext_py
+                step_struct.plasma.density_yz.rho = -(rho_py/SI.e - self.plasma_density)
+
+                jz_by, meta_by = ts.get_field(field='jz_beam_lev0y', iteration=iteration)
+                jz_by, ext_by = _orient_to_transverse_z(jz_by, meta_by)
+                step_struct.beam.density_yz.extent = ext_by
+                step_struct.beam.density_yz.rho = -jz_by/(SI.c*SI.e)
         
-        # extract initial on-axis wakefield
+        # extract initial on-axis wakefield and densities
         Ez0, metadata0 = ts.get_field(field='Ez' + suffix, slice_across=['x'], iteration=min(ts.iterations))
         self.initial.plasma.wakefield.onaxis.zs = metadata0.z
         self.initial.plasma.wakefield.onaxis.Ezs = Ez0
+        _extract_step_densities(self.initial, min(ts.iterations))
         
-        # extract final on-axis wakefield
+        # extract final on-axis wakefield and densities
         Ez, metadata = ts.get_field(field='Ez' + suffix, slice_across=['x'], iteration=max(ts.iterations))
         self.final.plasma.wakefield.onaxis.zs = metadata.z
         self.final.plasma.wakefield.onaxis.Ezs = Ez
+        _extract_step_densities(self.final, max(ts.iterations))
         
         # extract middle field information if there are more than two steps
         if len(ts.iterations) > 2:
             # Get step closest to middle
             middle_step = ts.iterations[np.argmin(abs(ts.iterations - int(max(ts.iterations)/2)))]
             
-            # extract middle on-axis wakefield
+            # extract middle on-axis wakefield and densities
             Ez, metadata = ts.get_field(field='Ez' + suffix, slice_across=['x'], iteration=middle_step)
             self.middle.plasma.wakefield.onaxis.zs = metadata.z
             self.middle.plasma.wakefield.onaxis.Ezs = Ez
-    
-            # extract middle beam density
-            jz0_beam, metadata0_beam = ts.get_field(field='jz_beam' + suffix, iteration=middle_step)
-            self.middle.beam.density.extent = metadata0_beam.imshow_extent[[2,3,0,1]]
-            self.middle.beam.density.rho = -jz0_beam.T/(SI.c*SI.e)
-    
-            # extract middle plasma density
-            rho_plasma, metadata_plasma = ts.get_field(field='rho' + suffix, iteration=middle_step)
-            self.middle.plasma.density.extent = metadata_plasma.imshow_extent[[2,3,0,1]]
-            self.middle.plasma.density.rho = -(rho_plasma.T/SI.e-self.plasma_density)
+            _extract_step_densities(self.middle, middle_step)
 
             # Extract step 
             self.middle.n_step = middle_step
-            
-        # extract initial plasma density
-        rho0_plasma, metadata0_plasma = ts.get_field(field='rho' + suffix, iteration=min(ts.iterations))
-        self.initial.plasma.density.extent = metadata0_plasma.imshow_extent[[2,3,0,1]]
-        self.initial.plasma.density.rho = -(rho0_plasma.T/SI.e-self.plasma_density)
- 
-        # extract initial beam density
-        jz0_beam, metadata0_beam = ts.get_field(field='jz_beam' + suffix, iteration=min(ts.iterations))
-        self.initial.beam.density.extent = metadata0_beam.imshow_extent[[2,3,0,1]]
-        self.initial.beam.density.rho = -jz0_beam.T/(SI.c*SI.e)
-
-        # extract final plasma density
-        rho_plasma, metadata_plasma = ts.get_field(field='rho' + suffix, iteration=max(ts.iterations))
-        self.final.plasma.density.extent = metadata_plasma.imshow_extent[[2,3,0,1]]
-        self.final.plasma.density.rho = -(rho_plasma.T/SI.e-self.plasma_density)
-
-        # extract final beam density
-        jz_beam, metadata_beam = ts.get_field(field='jz_beam' + suffix, iteration=max(ts.iterations))
-        self.final.beam.density.extent = metadata_beam.imshow_extent[[2,3,0,1]]
-        self.final.beam.density.rho = -jz_beam.T/(SI.c*SI.e)
         
         # delete or move data
         if self.keep_data:

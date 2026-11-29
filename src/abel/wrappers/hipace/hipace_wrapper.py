@@ -15,7 +15,7 @@ from tqdm import tqdm
 from abel.utilities.plasma_physics import k_p
 
 # write the HiPACE++ input script to file
-def hipace_write_inputs(filename_input, filename_beam, filename_driver, plasma_density, num_steps, time_step, box_range_z, box_size_xy, output_period=None, ion_motion=True, ion_species='H', radiation_reaction=False, beam_ionization=True, num_cell_xy=511, num_cell_z=512, driver_only=False, density_table_file=None, no_plasma=False, external_focusing_gradient=0, mesh_refinement=False, do_spin_tracking=False):
+def hipace_write_inputs(filename_input, filename_beam, filename_driver, plasma_density, num_steps, time_step, box_range_z, box_size_xy, output_period=None, ion_motion=True, ion_species='H', radiation_reaction=False, beam_ionization=True, num_cell_xy=511, num_cell_z=512, driver_only=False, density_table_file=None, no_plasma=False, external_focusing_gradient=0, mesh_refinement=False, do_spin_tracking=False, external_focusing_longitudinal=0, filename_test_particle=None):
     """
     Write a HiPACE++ input script to file based on a provided template and 
     simulation parameters.
@@ -138,6 +138,14 @@ def hipace_write_inputs(filename_input, filename_beam, filename_driver, plasma_d
         beam_components = 'driver'
     else:
         beam_components = 'driver beam'
+
+    # optional single test particle species
+    if filename_test_particle is not None and filename_test_particle != 'empty.h5':
+        beam_components += ' test_particle'
+        test_particle_comment = ''
+    else:
+        test_particle_comment = '#'
+        filename_test_particle = 'empty.h5'
     
     # plasma-density profile from file
     if density_table_file is not None:
@@ -156,11 +164,17 @@ def hipace_write_inputs(filename_input, filename_beam, filename_driver, plasma_d
         print('>> HiPACE++: Changing from', num_cell_xy, 'to', new_num_cell_xy, ' (i.e., 2^n-1) for better performance.')
         num_cell_xy = new_num_cell_xy
 
-    # plasma-density profile from file
+    # external radial focusing (APL-like azimuthal B-field on beams)
     if abs(external_focusing_gradient) > 0:
-        external_focusing_comment = ''
+        external_focusing_radial_comment = ''
     else:
-        external_focusing_comment = '#'
+        external_focusing_radial_comment = '#'
+
+    # external longitudinal solenoid field (uniform Bz on plasma and beams)
+    if abs(external_focusing_longitudinal) > 0:
+        external_focusing_longitudinal_comment = ''
+    else:
+        external_focusing_longitudinal_comment = '#'
 
     # mesh refinement (level 1)
     res_mr0 = box_size_xy/num_cell_xy
@@ -204,10 +218,14 @@ def hipace_write_inputs(filename_input, filename_beam, filename_driver, plasma_d
               'density_comment2': density_comment2,
               'ion_species': ion_species,
               'beam_ionization': int(beam_ionization),
-              'external_focusing': abs(external_focusing_gradient),
-              'external_focusing_comment': external_focusing_comment,
+              'external_focusing_radial': abs(external_focusing_gradient),
+              'external_focusing_radial_comment': external_focusing_radial_comment,
+              'external_focusing_longitudinal': external_focusing_longitudinal,
+              'external_focusing_longitudinal_comment': external_focusing_longitudinal_comment,
               'filename_beam': filename_beam,
-              'filename_driver': filename_driver}
+              'filename_driver': filename_driver,
+              'filename_test_particle': filename_test_particle,
+              'test_particle_comment': test_particle_comment}
 
     # fill in template file
     with open(filename_input_template, 'r') as fin, open(filename_input, 'w') as fout:
@@ -320,7 +338,7 @@ def hipace_write_jobscript(filename_job_script, filename_input, num_nodes=1, num
 
 # ==================================================
 # run HiPACE++
-def hipace_run(filename_job_script, num_steps, runfolder=None, quiet=False):
+def hipace_run(filename_job_script, num_steps, runfolder=None, quiet=False, load_test_particle=False):
     """
     Run a HiPACE++ simulation locally or on a Slurm-based cluster using the
     provided job script, and load the resulting beam and driver data from the
@@ -376,6 +394,13 @@ def hipace_run(filename_job_script, num_steps, runfolder=None, quiet=False):
     except:
         beam = None
     driver = Beam.load(filename, beam_name='driver')
+
+    if load_test_particle:
+        try:
+            test_particle = Beam.load(filename, beam_name='test_particle')
+        except:
+            test_particle = None
+        return beam, driver, test_particle
     
     return beam, driver
 

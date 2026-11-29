@@ -149,8 +149,10 @@ class Stage(Trackable, CostModeled):
         self.initial.beam.instance = SimpleNamespace()
         self.initial.beam.current = SimpleNamespace()
         self.initial.beam.density = SimpleNamespace()
+        self.initial.beam.density_yz = SimpleNamespace()
         self.initial.plasma = SimpleNamespace()
         self.initial.plasma.density = SimpleNamespace()
+        self.initial.plasma.density_yz = SimpleNamespace()
         self.initial.plasma.wakefield = SimpleNamespace()
         self.initial.plasma.wakefield.onaxis = SimpleNamespace()
         
@@ -161,8 +163,10 @@ class Stage(Trackable, CostModeled):
         self.final.beam.instance = SimpleNamespace()
         self.final.beam.current = SimpleNamespace()
         self.final.beam.density = SimpleNamespace()
+        self.final.beam.density_yz = SimpleNamespace()
         self.final.plasma = SimpleNamespace()
         self.final.plasma.density = SimpleNamespace()
+        self.final.plasma.density_yz = SimpleNamespace()
         self.final.plasma.wakefield = SimpleNamespace()
         self.final.plasma.wakefield.onaxis = SimpleNamespace()
 
@@ -173,8 +177,10 @@ class Stage(Trackable, CostModeled):
         self.middle.beam.instance = SimpleNamespace()
         self.middle.beam.current = SimpleNamespace()
         self.middle.beam.density = SimpleNamespace()
+        self.middle.beam.density_yz = SimpleNamespace()
         self.middle.plasma = SimpleNamespace()
         self.middle.plasma.density = SimpleNamespace()
+        self.middle.plasma.density_yz = SimpleNamespace()
         self.middle.plasma.wakefield = SimpleNamespace()
         self.middle.plasma.wakefield.onaxis = SimpleNamespace()
 
@@ -1433,13 +1439,17 @@ class Stage(Trackable, CostModeled):
             self.efficiency.dumped_power = None
             return
         
-        Etot0_beam = beam0.total_energy()
-        Etot_beam = beam.total_energy()
         Etot0_driver = driver0.total_energy()
         Etot_driver = driver.total_energy()
         self.efficiency.driver_to_wake = (Etot0_driver-Etot_driver)/Etot0_driver
-        self.efficiency.wake_to_beam = (Etot_beam-Etot0_beam)/(Etot0_driver-Etot_driver)
-        self.efficiency.driver_to_beam = self.efficiency.driver_to_wake*self.efficiency.wake_to_beam
+        if beam0 is None or beam is None:
+            self.efficiency.wake_to_beam = None
+            self.efficiency.driver_to_beam = None
+        else:
+            Etot0_beam = beam0.total_energy()
+            Etot_beam = beam.total_energy()
+            self.efficiency.wake_to_beam = (Etot_beam-Etot0_beam)/(Etot0_driver-Etot_driver)
+            self.efficiency.driver_to_beam = self.efficiency.driver_to_wake*self.efficiency.wake_to_beam
         if self.get_rep_rate_average() is not None:
             self.efficiency.dumped_power = Etot_driver*self.get_rep_rate_average()
         else:    
@@ -1457,8 +1467,9 @@ class Stage(Trackable, CostModeled):
 
         Parameters
         ----------
-        beam0 : ``Beam``
-            Input beam before the stage.
+        beam0 : ``Beam`` or None
+            Input beam before the stage. If ``None`` (single-beam / driver-only
+            mode), only ``driver0`` (and ``driver``) are used.
 
         driver0 : ``Beam``
             Input drive beam before the stage.
@@ -1477,9 +1488,24 @@ class Stage(Trackable, CostModeled):
             - ``zs`` : longitudinal positions [m]  
             - ``Is`` : beam current profile [A]
         """
-        
-        dz = 40*np.mean([driver0.bunch_length(clean=True)/np.sqrt(len(driver0)), beam0.bunch_length(clean=True)/np.sqrt(len(beam0))])
         num_sigmas = 6
+        if beam0 is None:
+            dz = 40*driver0.bunch_length(clean=True)/np.sqrt(len(driver0))
+            z_min = driver0.z_offset() - num_sigmas * driver0.bunch_length()
+            z_max = driver0.z_offset() + num_sigmas * driver0.bunch_length()
+            tbins = np.arange(z_min, z_max, dz)/SI.c
+
+            Is0, ts0 = driver0.current_profile(bins=tbins)
+            self.initial.beam.current.zs = ts0*SI.c
+            self.initial.beam.current.Is = Is0
+
+            if driver is not None:
+                Is, ts = driver.current_profile(bins=tbins)
+                self.final.beam.current.zs = ts*SI.c
+                self.final.beam.current.Is = Is
+            return
+
+        dz = 40*np.mean([driver0.bunch_length(clean=True)/np.sqrt(len(driver0)), beam0.bunch_length(clean=True)/np.sqrt(len(beam0))])
         z_min = beam0.z_offset() - num_sigmas * beam0.bunch_length()
         z_max = driver0.z_offset() + num_sigmas * driver0.bunch_length()
         tbins = np.arange(z_min, z_max, dz)/SI.c
@@ -2044,6 +2070,7 @@ class Stage(Trackable, CostModeled):
 
     # ==================================================  
     def plot_final_wakefield(self):
+        from matplotlib import pyplot as plt
         
         # extract wakefield if not already existing
         if not hasattr(self.final.plasma.wakefield.onaxis, 'Ezs'):
@@ -2109,24 +2136,30 @@ class Stage(Trackable, CostModeled):
         
     # ==================================================
     # plot wake
-    def plot_wake(self, aspect='auto', show_beam=True, savefig=None):
+    def plot_wake(self, plane='x', aspect='auto', show_beam=True, savefig=None):
         """
         Plot the wake structure (2D plot) as a new pyplot.figure.
 
 
         Parameters
         ----------
-        aspect : str
-            The aspect ratio of the plots.
-            Defaults to 'equal' which is also the matplotlib default; can also 
-            use 'auto'. Set to 'auto' to plot the entire simulation box.
+        plane : str, optional
+            Transverse plane to plot: ``'x'`` / ``'xz'`` for the x-z plane
+            (default), or ``'y'`` / ``'yz'`` for the y-z plane (requires
+            y-z diagnostics, e.g. HiPACE++ ``lev0y``).
 
-        show_beam : bool
-            Flag for including the beam charge densities in the plot
+        aspect : str, optional
+            The aspect ratio of the plots.
+            Defaults to ``'auto'`` to plot the entire simulation box; can also
+            use ``'equal'``.
+
+        show_beam : bool, optional
+            Flag for including the beam charge densities in the plot.
+            Defaults to ``True``.
             
-        savefig : str or None
+        savefig : str or None, optional
             If not None, defines the path to save the figure.
-            Defaults to None
+            Defaults to ``None``.
 
 
         Returns
@@ -2137,32 +2170,47 @@ class Stage(Trackable, CostModeled):
         from matplotlib import pyplot as plt
         from matplotlib.colors import LogNorm
 
+        plane_key = str(plane).lower()
+        if plane_key in ('x', 'xz'):
+            density_attr = 'density'
+            transverse_label = r'$x$ [$\mathrm{\mu}$m]'
+        elif plane_key in ('y', 'yz'):
+            density_attr = 'density_yz'
+            transverse_label = r'$y$ [$\mathrm{\mu}$m]'
+        else:
+            raise ValueError(f"Invalid plane '{plane}'. Expected 'x', 'xz', 'y', or 'yz'.")
+
         if self.initial is None:
             print('Stage::plot_wake(): No data.')
             return
         
         # extract density if not already existing
-        if not hasattr(self.initial.plasma.density, 'rho'):
-            print('Stage::plot_wake(): No wake calculated.')
+        init_plasma_density = getattr(self.initial.plasma, density_attr, None)
+        if init_plasma_density is None or not hasattr(init_plasma_density, 'rho'):
+            print(f"Stage::plot_wake(): No wake calculated for plane '{plane}'.")
             return
         if not hasattr(self.initial.plasma.wakefield.onaxis, 'Ezs'):
             print('Stage::plot_wake(): No wakefield calculated.')
             return
+
+        def _has_step_data(step_struct):
+            if step_struct is None:
+                return False
+            p_dens = getattr(step_struct.plasma, density_attr, None)
+            b_dens = getattr(step_struct.beam, density_attr, None)
+            return (
+                p_dens is not None
+                and b_dens is not None
+                and hasattr(p_dens, 'extent')
+                and hasattr(p_dens, 'rho')
+                and hasattr(b_dens, 'rho')
+                and hasattr(step_struct.plasma.wakefield.onaxis, 'zs')
+                and hasattr(step_struct.plasma.wakefield.onaxis, 'Ezs')
+            )
         
         # make figures
-        has_final_step = self.final is not None \
-            and hasattr(self.final.plasma.density, 'extent') \
-            and hasattr(self.final.plasma.wakefield.onaxis, 'zs') \
-            and hasattr(self.final.plasma.wakefield.onaxis, 'Ezs') \
-            and hasattr(self.final.plasma.density, 'rho') \
-            and hasattr(self.final.beam.density, 'rho')
-
-        has_middle_step = self.middle is not None \
-            and hasattr(self.middle.plasma.density, 'extent') \
-            and hasattr(self.middle.plasma.wakefield.onaxis, 'zs') \
-            and hasattr(self.middle.plasma.wakefield.onaxis, 'Ezs') \
-            and hasattr(self.middle.plasma.density, 'rho') \
-            and hasattr(self.middle.beam.density, 'rho')
+        has_final_step = _has_step_data(self.final)
+        has_middle_step = _has_step_data(self.middle)
 
         num_plots = 1 + int(has_final_step) + int(has_middle_step)
         fig, ax = plt.subplots(num_plots,1)
@@ -2183,7 +2231,8 @@ class Stage(Trackable, CostModeled):
             # If middle step exists, extract it
             elif i==1 and has_middle_step == True:
                 data_struct = self.middle
-                title = f"s = {self.evolution.beam.location[self.middle.n_step]:.2f} m"
+                evol = self.evolution.beam if hasattr(self.evolution.beam, 'location') else self.evolution.driver
+                title = f"s = {evol.location[self.middle.n_step]:.2f} m"
             # If middle step does not exist, simply plot final step
             elif i==1 and has_middle_step == False:
                 data_struct = self.final
@@ -2193,11 +2242,13 @@ class Stage(Trackable, CostModeled):
                 title = 'Final step'
 
             # get data
-            extent = data_struct.plasma.density.extent
+            plasma_dens = getattr(data_struct.plasma, density_attr)
+            beam_dens = getattr(data_struct.beam, density_attr)
+            extent = plasma_dens.extent
             zs0 = data_struct.plasma.wakefield.onaxis.zs
             Ezs0 = data_struct.plasma.wakefield.onaxis.Ezs
-            rho0_plasma = data_struct.plasma.density.rho
-            rho0_beam = data_struct.beam.density.rho
+            rho0_plasma = plasma_dens.rho
+            rho0_beam = beam_dens.rho
 
             # find field at the driver and beam
             if i==0:
@@ -2245,19 +2296,19 @@ class Stage(Trackable, CostModeled):
             
             # plot beam electrons
             if show_beam:
-                p_beam = ax1.imshow(rho0_beam/1e6, extent=data_struct.beam.density.extent*1e6,  norm=LogNorm(), origin='lower', cmap='Oranges', alpha=np.array(rho0_beam>clims.min()*2, dtype=float), aspect=aspect)
+                p_beam = ax1.imshow(rho0_beam/1e6, extent=beam_dens.extent*1e6,  norm=LogNorm(), origin='lower', cmap='Oranges', alpha=np.array(rho0_beam>clims.min()*2, dtype=float), aspect=aspect)
                 p_beam.set_clim(clims/1e6)
                 cb_beam = plt.colorbar(p_beam, cax=cax1)
                 cb_beam.set_ticklabels([])
                 cb_beam.ax.tick_params(axis='y', which='both', direction='in')
 
-            # ensure that the extent is the same as data_struct.plasma.density.extent
+            # ensure that the extent is the same as plasma_dens.extent
             p_electrons.set_extent(extent*1e6)
             
             # set labels
             if i==(num_plots-1):
                 ax1.set_xlabel(r'$z$ [$\mathrm{\mu}$m]')
-            ax1.set_ylabel(r'$x$ [$\mathrm{\mu}$m]')
+            ax1.set_ylabel(transverse_label)
             ax1.set_title(title)
             ax1.grid(False)
             ax2.grid(False)

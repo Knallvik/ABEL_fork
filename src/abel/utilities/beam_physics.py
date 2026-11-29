@@ -5,6 +5,7 @@
 # License: GPL-3.0-or-later
 
 import numpy as np
+import matplotlib.ticker as ticker
 
 
 # =============================================
@@ -281,56 +282,115 @@ def Rmat(l, k=0, plasmalens=True):
     """
     General focusing transfer matrix (quadrupole and drift)
     """
-    import warnings
-    warnings.filterwarnings("ignore")
-    
     if k == 0:
-        return np.matrix([[1,l,0,0],
-                          [0,1,0,0],
-                          [0,0,1,l],
-                          [0,0,0,1]])
-    elif plasmalens:
+        return np.array([
+            [1, l, 0, 0],
+            [0, 1, 0, 0],
+            [0, 0, 1, l],
+            [0, 0, 0, 1]
+        ], dtype=float)
+
+    # Pre-calculate constants to avoid redundant computation
+    sqrt_k = np.sqrt(abs(k))
+    kl = sqrt_k * l
+
+    # Focusing elements
+    C = np.cos(kl)
+    S = np.sin(kl) / sqrt_k
+    Sp = -np.sin(kl) * sqrt_k
+
+    # Defocusing elements
+    Ch = np.cosh(kl)
+    Sh = np.sinh(kl) / sqrt_k
+    Sph = np.sinh(kl) * sqrt_k
+
+    if plasmalens:
         if k > 0:
-            return np.matrix([[np.cos(np.sqrt(k)*l),np.sin(np.sqrt(k)*l)/np.sqrt(k),0,0],
-                          [-np.sin(np.sqrt(k)*l)*np.sqrt(k),np.cos(np.sqrt(k)*l),0,0],
-                          [0,0,np.cos(np.sqrt(k)*l),np.sin(np.sqrt(k)*l)/np.sqrt(k)],
-                          [0,0,-np.sin(np.sqrt(k)*l)*np.sqrt(k),np.cos(np.sqrt(k)*l)]])
-        elif k < 0:
-            return np.matrix([[np.cosh(np.sqrt(-k)*l),np.sinh(np.sqrt(-k)*l)/np.sqrt(-k),0,0],
-                          [np.sinh(np.sqrt(-k)*l)*np.sqrt(-k),np.cosh(np.sqrt(-k)*l),0,0],
-                          [0,0,np.cosh(np.sqrt(-k)*l),np.sinh(np.sqrt(-k)*l)/np.sqrt(-k)],
-                          [0,0,np.sinh(np.sqrt(-k)*l)*np.sqrt(-k),np.cosh(np.sqrt(-k)*l)]])
-    elif not plasmalens:
+            # Focusing in both planes
+            return np.array([
+                [C,  S,  0, 0],
+                [Sp, C,  0, 0],
+                [0,  0,  C, S],
+                [0,  0, Sp, C]
+            ], dtype=float)
+        else:  # k < 0
+            # Defocusing in both planes
+            return np.array([
+                [Ch,  Sh,  0,  0],
+                [Sph, Ch,  0,  0],
+                [0,   0,   Ch, Sh],
+                [0,   0,  Sph, Ch]
+            ], dtype=float)
+    else:  # purely magnetic quadrupole
         if k > 0:
-            return np.matrix([[np.cos(np.sqrt(k)*l),np.sin(np.sqrt(k)*l)/np.sqrt(k),0,0],
-                          [-np.sin(np.sqrt(k)*l)*np.sqrt(k),np.cos(np.sqrt(k)*l),0,0],
-                          [0,0,np.cosh(np.sqrt(k)*l),np.sinh(np.sqrt(k)*l)/np.sqrt(k)],
-                          [0,0,np.sinh(np.sqrt(k)*l)*np.sqrt(k),np.cosh(np.sqrt(k)*l)]])
-        elif k < 0:
-            return np.matrix([[np.cosh(np.sqrt(-k)*l),np.sinh(np.sqrt(-k)*l)/np.sqrt(-k),0,0],
-                          [np.sinh(np.sqrt(-k)*l)*np.sqrt(-k),np.cosh(np.sqrt(-k)*l),0,0],
-                          [0,0,np.cos(np.sqrt(-k)*l),np.sin(np.sqrt(-k)*l)/np.sqrt(-k)],
-                          [0,0,-np.sin(np.sqrt(-k)*l)*np.sqrt(-k),np.cos(np.sqrt(-k)*l)]])
+            # Focusing in x, Defocusing in y
+            return np.array([
+                [C,   S,   0,   0],
+                [Sp,  C,   0,   0],
+                [0,   0,   Ch,  Sh],
+                [0,   0,  Sph,  Ch]
+            ], dtype=float)
+        else:  # k < 0
+            # Defocusing in x, Focusing in y
+            return np.array([
+                [Ch,  Sh,  0, 0],
+                [Sph, Ch,  0, 0],
+                [0,   0,   C, S],
+                [0,   0,  Sp, C]
+            ], dtype=float)
 
 
 # =============================================
 def Dmat(l, inv_rho=0, k=0):
     """
-    General dispersion transfer matrix (dipole, quadrupole and drift)
+    General dispersion transfer matrix (sector dipole, quadrupole and drift).
+    Includes weak focusing 1/rho^2 in the bending plane.
     """
-    R = Rmat(l,k)
     if inv_rho == 0:
-        return np.matrix([[R[0,0], R[0,1], 0],
-                          [R[1,0], R[1,1], 0],
-                          [0, 0, 1]])
+        R = Rmat(l, k)
+        return np.array([
+            [R[0, 0], R[0, 1], 0.0],
+            [R[1, 0], R[1, 1], 0.0],
+            [0.0,     0.0,     1.0]
+        ], dtype=float)
+
+    # Sector dipole: weak focusing adds 1/rho^2 to k in the bending plane
+    k_eff = k + inv_rho**2
+
+    # Compute bending-plane R matrix elements with k_eff
+    if k_eff == 0:
+        R00, R01 = 1.0, float(l)
+        R10, R11 = 0.0, 1.0
     else:
-        return np.matrix([[R[0,0], R[0,1], -(1-np.cos(l*inv_rho))/inv_rho],
-                          [R[1,0], R[1,1], -2*np.tan(l*inv_rho/2)],
-                          [0, 0, 1]])
+        sqrt_keff = np.sqrt(abs(k_eff))
+        kl = sqrt_keff * l
+        if k_eff > 0:
+            R00 = np.cos(kl)
+            R01 = np.sin(kl) / sqrt_keff
+            R10 = -np.sin(kl) * sqrt_keff
+            R11 = np.cos(kl)
+        else:
+            R00 = np.cosh(kl)
+            R01 = np.sinh(kl) / sqrt_keff
+            R10 = np.sinh(kl) * sqrt_keff
+            R11 = np.cosh(kl)
+
+    # Dispersion terms (preserving ABEL sign convention: inv_rho > 0 -> negative dispersion)
+    dp_term = -inv_rho * R01
+    if k_eff == 0:
+        d_term = -inv_rho * (l**2) / 2.0
+    else:
+        d_term = -inv_rho * (1.0 - R00) / k_eff
+
+    return np.array([
+        [R00, R01, d_term],
+        [R10, R11, dp_term],
+        [0.0, 0.0, 1.0]
+    ], dtype=float)
     
     
 # =============================================
-def evolve_beta_function(ls, ks, beta0, alpha0=0, inv_rhos=None, fast=False, plot=False):
+def evolve_beta_function(ls, ks, beta0, alpha0=0, inv_rhos=None, fast=False, plot=False, plane='x', return_fig=False):
     """
     Evolution the beta function through a 
 
@@ -435,13 +495,18 @@ def evolve_beta_function(ls, ks, beta0, alpha0=0, inv_rhos=None, fast=False, plo
         fig, ax = plt.subplots(1,1)
         ax.plot(evolution[0,:], np.sqrt(evolution[1,:]))
         ax.set_xlabel('s (m)')
-        ax.set_ylabel('Square root of beta function (m^0.5)]')
+        ax.set_ylabel(fr'$\sqrt{{\beta_\text{{{plane}}}}}$ ($\sqrt{{\text{{m}}}}$)')
+        ax.grid()
+        ax.yaxis.set_major_formatter(ticker.FormatStrFormatter('%.1f'))
+
+    if return_fig and plot:
+        return beta, alpha, evolution, fig
         
     return beta, alpha, evolution
 
 
 # =============================================
-def evolve_dispersion(ls, inv_rhos, ks, Dx0=0, Dpx0=0, fast=False, plot=False, high_res=False):
+def evolve_dispersion(ls, inv_rhos, ks, Dx0=0, Dpx0=0, fast=False, plot=False, high_res=False, return_fig=False):
     """
     Numerically compute the evolution of the first-order transverse dispersion 
     along a beamline with dipole and quadrupole fields.
@@ -527,13 +592,18 @@ def evolve_dispersion(ls, inv_rhos, ks, Dx0=0, Dpx0=0, fast=False, plot=False, h
         fig, ax = plt.subplots(1,1)
         ax.plot(evolution[0,:], evolution[1,:])
         ax.set_xlabel('s (m)')
-        ax.set_ylabel('Dispersion (m)')
+        ax.set_ylabel(r'$\text{D}_\text{x}$ ($\text{m}$)')
+        ax.grid()
+        ax.yaxis.set_major_formatter(ticker.FormatStrFormatter('%.1f'))
+
+    if return_fig and plot:
+        return Dx, Dpx, evolution, fig
     
     return Dx, Dpx, evolution
 
 
 # =============================================
-def evolve_second_order_dispersion(ls, inv_rhos, ks, ms, taus, fast=False, plot=False):
+def evolve_second_order_dispersion(ls, inv_rhos, ks, ms=None, taus=None, fast=False, plot=False):
     """
     Numerically compute the evolution of second- and higher-order horizontal 
     dispersion functions along a beamline with dipole, quadrupole, and sextupole 
@@ -603,6 +673,11 @@ def evolve_second_order_dispersion(ls, inv_rhos, ks, ms, taus, fast=False, plot=
           x(delta) = x_0 + Dx * delta + DDx * delta^2 + DDDx * delta^3 + DDDDx * delta^4 + O(delta^5)
     """
     
+    if ms is None:
+        ms = np.zeros_like(ls)
+    if taus is None:
+        taus = np.zeros_like(ls)
+
     # overwrite fast-calculation toggle if plotting 
     if plot and fast:
         fast = False
@@ -702,7 +777,7 @@ def evolve_second_order_dispersion(ls, inv_rhos, ks, ms, taus, fast=False, plot=
 
 
 # =============================================
-def evolve_R56(ls, inv_rhos, ks, Dx0=0, Dpx0=0, fast=False, plot=False, high_res=False, evolution_disp=None):
+def evolve_R56(ls, inv_rhos, ks, Dx0=0, Dpx0=0, R560=0, fast=False, plot=False, high_res=False, evolution_disp=None, return_fig=False):
     """
     Evolution of longitudinal dispersion, R56.
     """
@@ -718,8 +793,8 @@ def evolve_R56(ls, inv_rhos, ks, Dx0=0, Dpx0=0, fast=False, plot=False, high_res
     Dxs = evolution_disp[1]
     R56s = np.empty_like(ss)
 
-    # intialize at zero R56
-    R56s[0] = 0
+    # initialize at R560
+    R56s[0] = R560
 
     # make cumulative lengths
     ssl = np.append([0.0], np.cumsum(ls))[:-1]
@@ -759,7 +834,12 @@ def evolve_R56(ls, inv_rhos, ks, Dx0=0, Dpx0=0, fast=False, plot=False, high_res
         fig, ax = plt.subplots(1,1)
         ax.plot(evolution[0,:], evolution[1,:])
         ax.set_xlabel('s (m)')
-        ax.set_ylabel('Longitudinal dispersion, R56 (m)')
+        ax.set_ylabel(r'$\text{R}_{56}$ ($\text{m}$)')
+        ax.grid()
+        ax.yaxis.set_major_formatter(ticker.FormatStrFormatter('%.1f'))
+
+    if return_fig and plot:
+        return R56, evolution, fig
 
     return R56, evolution
 
@@ -1151,4 +1231,40 @@ def evolve_chromatic_amplitude(ls, inv_rhos, ks, ms, taus, beta0, alpha0=0, Dx0=
         ax.set_ylabel('W_x')
 
     return W, evolution
+
+
+# =============================================
+def evolve_m12(ls, ks=None, inv_rhos=None):
+    """
+    Compute the evolution of the horizontal R12 (M12) transfer matrix element
+    along a beamline of drifts, quadrupoles, and sector dipoles.
+    """
+    m12 = np.zeros(len(ls) + 1)
+    S = np.zeros_like(m12)
+    if inv_rhos is not None:
+        S_dipoles = []
+
+    if ks is None:
+        ks = [0] * len(ls)
+
+    if inv_rhos is None:
+        inv_rhos_ = [0] * len(ls)
+    else:
+        inv_rhos_ = inv_rhos
+
+    Mtot = np.identity(3)
+    m12[0] = 0.0
+    for i, l in enumerate(ls):
+        mat = Dmat(l=l, k=ks[i], inv_rho=inv_rhos_[i])
+        Mtot = mat @ Mtot
+        m12[i + 1] = Mtot[0, 1]
+        S[i + 1] = S[i] + l
+        if inv_rhos_[i] > 1e-12 or inv_rhos_[i] < -1e-12:
+            S_dipoles.append((S[i], S[i + 1]))
+
+    if inv_rhos is not None:
+        return m12, S, S_dipoles
+    else:
+        return m12, S
+
 
