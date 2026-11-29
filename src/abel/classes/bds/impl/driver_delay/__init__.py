@@ -3,6 +3,10 @@
 # Authors: C.A.Lindstrøm(1), J.B.B.Chen(1), O.G.Finnerud(1), D.Kalvik(1), E.Hørlyk(1), A.Huebl(2), K.N.Sjobak(1), E.Adli(1)
 # Affiliations: 1) University of Oslo, 2) LBNL
 # License: GPL-3.0-or-later
+#
+# Default lattice parameters based on:
+# D. Kalvik et al., "Driver-delay chicanes for a multistage plasma-based accelerator facility",
+# J. Phys.: Conf. Ser. 3266 (2026) 012007, doi:10.1088/1742-6596/3266/1/012007.
 
 from dataclasses import dataclass, field
 import copy
@@ -110,6 +114,13 @@ class DriverDelaySystem(BeamDeliverySystem):
     """
     Pure-Python / NumPy driver delay-chicane beam delivery system.
 
+    By default, constructs a symmetric 8-dipole, 9-quadrupole undulating delay
+    chicane (~1 ns delay in 12.4 m at 2.5 GeV with periodic first-order Twiss,
+    horizontal dispersion, and longitudinal dispersion). All lattice geometry,
+    magnetic field, and initial Twiss parameters are stored as attributes so
+    users can modify them and rebuild via :meth:`build_delay_chicane_lattice`,
+    or pass a custom ``lattice``.
+
     Handles lattice construction, orbit/delay geometry, linear and second-order
     optics matching, length/energy scaling, and JSON optics persistence without
     storing unpickleable backend objects. Subclasses such as
@@ -126,30 +137,49 @@ class DriverDelaySystem(BeamDeliverySystem):
 
     def __init__(
         self,
-        E_nom=2e9,
+        E_nom=2.5e9,
         delay_per_stage=1e-9,
-        length_stage=12.0,
+        length_stage=12.4,
         num_stages=2,
         ks=None,
-        B_dipole=1.0,
+        B_dipole=1.5,
+        l_dipole=1.1,
+        l_quads=0.2,
+        l_kick=0.9,
+        element_gap=0.075,
+        dipole_asymmetry=0.0,
         l_diag=2.0,
+        l_gap=1.0,
+        l_sext=0.1,
+        add_sextupoles=False,
+        full_cell=True,
         lattice=None,
         ns=100,
-        beta0_x=1.0,
-        beta0_y=1.0,
+        beta0_x=7.032844236507378,
+        beta0_y=1.5954354714186898,
         alpha0_x=0.0,
         alpha0_y=0.0,
         Dx0=0.0,
         Dpx0=0.0,
         R560=0.0,
-        k_bound=15.0,
+        k_bound=17.0,
     ):
         super().__init__()
         self._E_nom = float(E_nom)
         self._delay_per_stage = float(delay_per_stage)  # [s]
         self.num_stages = num_stages
         self._length_stage = float(length_stage)  # [m]
-        self.ks = [] if ks is None else list(ks)
+        self.ks = (
+            [
+                5.127577936951166,
+                -3.0017896245910607,
+                5.323332748721178,
+                -4.551970476424998,
+                14.225439732982728,
+            ]
+            if ks is None
+            else list(ks)
+        )
         self.ns = int(ns)
         self.beta0_x = float(beta0_x)
         self.beta0_y = float(beta0_y)
@@ -160,13 +190,17 @@ class DriverDelaySystem(BeamDeliverySystem):
         self.R560 = float(R560)
         self.k_bound = k_bound
 
-        # Lattice-element default lengths [m]
-        self.l_quads = 1.0
-        self.l_kick = 1.5
-        self.l_gap = 1.0
+        # Lattice-element geometry & magnetic attributes [m, T]
+        self.l_quads = float(l_quads)
+        self.l_kick = float(l_kick)
+        self.element_gap = float(element_gap)
+        self.l_dipole = float(l_dipole)
+        self.dipole_asymmetry = float(dipole_asymmetry)
+        self.l_gap = float(l_gap)
         self.l_diag = float(l_diag)
-        self.l_dipole = self.get_dipole_lengths()
-        self.l_sext = 0.1
+        self.l_sext = float(l_sext)
+        self.add_sextupoles = bool(add_sextupoles)
+        self.full_cell = bool(full_cell)
 
         self.B_dipole = float(B_dipole)
         self.full_extend = 0
@@ -177,9 +211,13 @@ class DriverDelaySystem(BeamDeliverySystem):
         self.indices_dipoles = []
         self.indices_sextupoles = []
 
-        if lattice is not None and len(lattice) > 0:
+        if lattice is not None:
             self.lattice = lattice
-            self.update_lattice()
+            if len(self._lattice) > 0:
+                self.update_lattice()
+                self.backup_lattice()
+        else:
+            self.build_delay_chicane_lattice(full_cell=self.full_cell)
 
     # --------------------------------------------------
     # Properties
@@ -210,6 +248,15 @@ class DriverDelaySystem(BeamDeliverySystem):
     @length_stage.setter
     def length_stage(self, value):
         self._length_stage = float(value)
+
+    @property
+    def l_initial_drift(self):
+        """Initial drift length to quadrupole 1, ``l_kick / 2`` [m]."""
+        return self.l_kick / 2.0
+
+    @l_initial_drift.setter
+    def l_initial_drift(self, value):
+        self.l_kick = 2.0 * float(value)
 
     @property
     def lattice(self):
@@ -296,93 +343,152 @@ class DriverDelaySystem(BeamDeliverySystem):
         B=None,
         l_dipole=None,
         l_quad=None,
-        element_gap=0.075,
-        dipole_asymmetry=0.0,
-        add_sextupoles=False,
+        element_gap=None,
+        l_kick=None,
+        dipole_asymmetry=None,
+        ks=None,
+        add_sextupoles=None,
         l_sext=None,
+        full_cell=None,
     ):
         """
-        Build a symmetric 4-dipole (``+B, +B, -B, -B``) driver delay-chicane
-        half-cell lattice (ending in a half-quadrupole at the symmetry plane),
-        update element indices, and save a backup copy.
+        Build the symmetric undulating driver delay-chicane lattice from the
+        instance attributes, update element indices, and save a backup copy.
 
-        Mirroring this half-cell with :meth:`extend_lattice` merges the central
-        half-quadrupole into a full quadrupole and returns the reference orbit
-        back to ``x = 0``, ``theta = 0``.
+        The half-cell consists of an initial drift ``l_kick / 2`` followed by
+        alternating quadrupoles and 4 dipoles (``+B, +B, -B, -B``) separated by
+        ``element_gap``, ending in a half-quadrupole ``Q5`` at the symmetry
+        plane. When ``full_cell=True`` (the default), the half-cell is mirrored
+        via :meth:`extend_lattice` so ``Q5`` merges into a full quadrupole of
+        length ``l_quads``, yielding the periodic 8-dipole, 9-quadrupole
+        chicane with ``x_end = 0`` and ``theta_end = 0``.
+
+        Any keyword argument that is provided also updates the corresponding
+        attribute on ``self``.
 
         Parameters
         ----------
         B : [T] float, optional
             Dipole magnetic field magnitude. Defaults to ``self.B_dipole``.
         l_dipole : [m] float, optional
-            Average dipole length. Defaults to ``self.get_dipole_lengths()``.
+            Average dipole length. Defaults to ``self.l_dipole``.
         l_quad : [m] float, optional
             Quadrupole length. Defaults to ``self.l_quads``.
         element_gap : [m] float, optional
-            Drift spacing between adjacent magnets. Defaults to 0.075.
+            Drift spacing between adjacent magnets. Defaults to ``self.element_gap``.
+        l_kick : [m] float, optional
+            Full kicker drift between consecutive chicanes (entry/exit drifts
+            are ``l_kick / 2``). Defaults to ``self.l_kick``.
         dipole_asymmetry : [m] float, optional
             Length shift between outer and inner dipoles (``L1 = L - a``,
-            ``L2 = L + a``). Defaults to 0.0.
+            ``L2 = L + a``). Defaults to ``self.dipole_asymmetry``.
+        ks : sequence of float, optional
+            Quadrupole strengths [m^-2]: 5 values ``[k1..k5]`` for a symmetric
+            chicane, or 9 values for an asymmetric full cell. Defaults to
+            ``self.ks``.
         add_sextupoles : bool, optional
             If True, inserts sextupole slots adjacent to dispersive quads.
+            Defaults to ``self.add_sextupoles``.
         l_sext : [m] float, optional
             Sextupole length when ``add_sextupoles=True``. Defaults to ``self.l_sext``.
+        full_cell : bool, optional
+            If True, mirrors the half-cell into the full 8-dipole, 9-quadrupole
+            periodic chicane. If False, leaves the 4-dipole, 5-quadrupole
+            half-cell for symmetric matching. Defaults to ``self.full_cell``.
         """
-        B_val = self.B_dipole if B is None else float(B)
-        self.B_dipole = B_val
-        L = self.get_dipole_lengths() if l_dipole is None else float(l_dipole)
-        lq = self.l_quads if l_quad is None else float(l_quad)
-        ls = self.l_sext if l_sext is None else float(l_sext)
+        if B is not None:
+            self.B_dipole = float(B)
+        if l_dipole is not None:
+            self.l_dipole = float(l_dipole)
+        if l_quad is not None:
+            self.l_quads = float(l_quad)
+        if element_gap is not None:
+            self.element_gap = float(element_gap)
+        if l_kick is not None:
+            self.l_kick = float(l_kick)
+        if dipole_asymmetry is not None:
+            self.dipole_asymmetry = float(dipole_asymmetry)
+        if ks is not None:
+            self.ks = [float(v) for v in ks]
+        if add_sextupoles is not None:
+            self.add_sextupoles = bool(add_sextupoles)
+        if l_sext is not None:
+            self.l_sext = float(l_sext)
+        if full_cell is not None:
+            self.full_cell = bool(full_cell)
 
-        L1 = L - dipole_asymmetry
-        L2 = L + dipole_asymmetry
+        B_val = self.B_dipole
+        L = self.l_dipole
+        lq = self.l_quads
+        gap = self.element_gap
+        ls = self.l_sext
+        use_sext = self.add_sextupoles
+
+        k_half = (
+            list(self.ks[:5])
+            if len(self.ks) >= 5
+            else [
+                5.127577936951166,
+                -3.0017896245910607,
+                5.323332748721178,
+                -4.551970476424998,
+                14.225439732982728,
+            ]
+        )
+
+        L1 = L - self.dipole_asymmetry
+        L2 = L + self.dipole_asymmetry
 
         self._lattice = []
         self.full_extend = 0
 
-        # Entry straight + quad 1
+        # Entry straight (L_d,0 = l_kick / 2) + quad 1
         self.add_drift(self.l_kick / 2.0)
-        self.add_quad(lq, k=1.5)
-        self.add_drift(element_gap)
+        self.add_quad(lq, k=k_half[0])
+        self.add_drift(gap)
 
         # 1st dipole (+B)
         self.add_dipole(L1, B=B_val)
 
         # Quad 2 between 1st and 2nd dipoles
-        self.add_drift(element_gap)
-        if add_sextupoles:
+        self.add_drift(gap)
+        if use_sext:
             self.add_sextupole(ls, m=0.0)
-            self.add_drift(element_gap)
-        self.add_quad(lq, k=-1.5)
-        self.add_drift(element_gap)
+            self.add_drift(gap)
+        self.add_quad(lq, k=k_half[1])
+        self.add_drift(gap)
 
         # 2nd dipole (+B)
         self.add_dipole(L2, B=B_val)
 
         # Quad 3 between 2nd and 3rd dipoles
-        self.add_drift(element_gap)
-        self.add_quad(lq, k=1.5)
-        self.add_drift(element_gap)
+        self.add_drift(gap)
+        self.add_quad(lq, k=k_half[2])
+        self.add_drift(gap)
 
         # 3rd dipole (-B)
         self.add_dipole(L2, B=-B_val)
 
         # Quad 4 between 3rd and 4th dipoles
-        self.add_drift(element_gap)
-        if add_sextupoles:
+        self.add_drift(gap)
+        if use_sext:
             self.add_sextupole(ls, m=0.0)
-            self.add_drift(element_gap)
-        self.add_quad(lq, k=-1.5)
-        self.add_drift(element_gap)
+            self.add_drift(gap)
+        self.add_quad(lq, k=k_half[3])
+        self.add_drift(gap)
 
         # 4th dipole (-B)
         self.add_dipole(L1, B=-B_val)
 
         # Half-quad 5 at the half-cell symmetry plane
-        self.add_drift(element_gap)
-        self.add_quad(lq / 2.0, k=1.5, nslice=max(1, self.ns // 2))
+        self.add_drift(gap)
+        self.add_quad(lq / 2.0, k=k_half[4], nslice=max(1, self.ns // 2))
 
         self.update_lattice()
+        if self.full_cell:
+            self.extend_lattice()
+            if len(self.ks) == len(self.indices_quads):
+                self.set_ks(self.ks)
         self.backup_lattice()
         return self._lattice
 
@@ -911,7 +1017,7 @@ class DriverDelaySystem(BeamDeliverySystem):
             x0.extend([self.beta0_x, self.beta0_y])
         x0 = np.asarray(x0, dtype=float)
 
-        if method == 'least_squares':
+        if method in ('least_squares', 'trf', 'dogbox'):
             if bounds is not None:
                 lb = [b[0] if b[0] is not None else -np.inf for b in bounds]
                 ub = [b[1] if b[1] is not None else np.inf for b in bounds]
@@ -926,11 +1032,13 @@ class DriverDelaySystem(BeamDeliverySystem):
 
             # Clip x0 safely inside bounds
             x0 = np.clip(x0, np.asarray(ls_bounds[0]) + 1e-12, np.asarray(ls_bounds[1]) - 1e-12)
+            n_res = sum(2 if k in ('max_betas', 'min_betas') else 1 for k in matching_functions)
+            ls_method = ('dogbox' if n_res < len(x0) else 'trf') if method == 'least_squares' else method
             opt = least_squares(
                 fun=residuals,
                 x0=x0,
                 bounds=ls_bounds,
-                method='trf',
+                method=ls_method,
                 x_scale='jac',
                 diff_step=1e-6,
                 ftol=1e-8,

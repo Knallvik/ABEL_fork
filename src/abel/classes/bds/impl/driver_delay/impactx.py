@@ -3,6 +3,10 @@
 # Authors: C.A.Lindstrøm(1), J.B.B.Chen(1), O.G.Finnerud(1), D.Kalvik(1), E.Hørlyk(1), A.Huebl(2), K.N.Sjobak(1), E.Adli(1)
 # Affiliations: 1) University of Oslo, 2) LBNL
 # License: GPL-3.0-or-later
+#
+# Default lattice parameters based on:
+# D. Kalvik et al., "Driver-delay chicanes for a multistage plasma-based accelerator facility",
+# J. Phys.: Conf. Ser. 3266 (2026) 012007, doi:10.1088/1742-6596/3266/1/012007.
 
 import warnings
 import numpy as np
@@ -14,11 +18,11 @@ class DriverDelaySystemImpactX(DriverDelaySystem):
     """
     Driver delay-chicane beam delivery system tracked with ImpactX.
 
-    Inherits all pure-Python lattice construction, geometry, scaling, and
-    optics matching functionality from :class:`DriverDelaySystem`, and
-    instantiates ImpactX elements on demand inside :meth:`get_impactx_lattice`
-    so the object remains fully pickleable for ABEL ``Runnable`` / ``scan`` /
-    ``DriverComplex`` workflows.
+    Inherits the default 8-dipole, 9-quadrupole chicane and all pure-Python
+    lattice construction, geometry, scaling, and optics matching functionality
+    from :class:`DriverDelaySystem`, and instantiates ImpactX elements on
+    demand inside :meth:`get_impactx_lattice` so the object remains fully
+    pickleable for ABEL ``Runnable`` / ``scan`` / ``DriverComplex`` workflows.
 
     CSR and ISR are modeled strictly using ImpactX's physics wake/radiation
     models via ``enable_csr`` and ``enable_isr``.
@@ -26,12 +30,17 @@ class DriverDelaySystemImpactX(DriverDelaySystem):
 
     def __init__(
         self,
-        E_nom=2e9,
+        E_nom=2.5e9,
         delay_per_stage=1e-9,
-        length_stage=12.0,
+        length_stage=12.4,
         num_stages=2,
         ks=None,
-        B_dipole=1.0,
+        B_dipole=1.5,
+        l_dipole=1.1,
+        l_quads=0.2,
+        l_kick=0.9,
+        element_gap=0.075,
+        dipole_asymmetry=0.0,
         keep_data=False,
         enable_space_charge=False,
         enable_csr=False,
@@ -39,18 +48,22 @@ class DriverDelaySystemImpactX(DriverDelaySystem):
         isr_on_ref_part=True,
         layoutnr=1,
         l_diag=2.0,
+        l_gap=1.0,
+        l_sext=0.1,
+        add_sextupoles=False,
+        full_cell=True,
         use_monitors=False,
         x0=10,
         lattice=None,
         ns=100,
-        beta0_x=1.0,
-        beta0_y=1.0,
+        beta0_x=7.032844236507378,
+        beta0_y=1.5954354714186898,
         alpha0_x=0.0,
         alpha0_y=0.0,
         Dx0=0.0,
         Dpx0=0.0,
         R560=0.0,
-        k_bound=15.0,
+        k_bound=17.0,
     ):
         super().__init__(
             E_nom=E_nom,
@@ -59,7 +72,16 @@ class DriverDelaySystemImpactX(DriverDelaySystem):
             num_stages=num_stages,
             ks=ks,
             B_dipole=B_dipole,
+            l_dipole=l_dipole,
+            l_quads=l_quads,
+            l_kick=l_kick,
+            element_gap=element_gap,
+            dipole_asymmetry=dipole_asymmetry,
             l_diag=l_diag,
+            l_gap=l_gap,
+            l_sext=l_sext,
+            add_sextupoles=add_sextupoles,
+            full_cell=full_cell,
             lattice=lattice,
             ns=ns,
             beta0_x=beta0_x,
