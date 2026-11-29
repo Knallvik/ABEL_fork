@@ -5,6 +5,7 @@
 # License: GPL-3.0-or-later
 
 from abel.classes.source.source import Source
+from abel.classes.trackable import Trackable
 
 class SourceCapsule(Source):
     """
@@ -31,10 +32,8 @@ class SourceCapsule(Source):
 
         import copy
         
-        # return the saved beam
+        # return the saved beam (delegate saving/metadata to Trackable.track
+        # without re-applying Source offsets/jitter)
         beam = copy.deepcopy(self.beam)
-        
-        # add jitters and offsets in super function
-        return beam
-        #return super().track(beam, savedepth, runnable, verbose)
+        return Trackable.track(self, beam, savedepth=savedepth, runnable=runnable, verbose=verbose)
     

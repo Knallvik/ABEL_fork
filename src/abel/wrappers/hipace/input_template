@@ -91,11 +91,17 @@ ions.can_ionize = $beam_ionization
 ions.initial_ion_level = 1
 ions.ionization_product = electrons
 
-diagnostic.names = lev0x lev0y
+diagnostic.names = $diagnostic_names
 diagnostic.output_period = $output_period
 diagnostic.beam_output_period = $output_period
 lev0x.diag_type = xz
 lev0y.diag_type = yz
+${finer_diagnostics_comment}lev1x.base_geometry = level_1
+${finer_diagnostics_comment}lev1x.diag_type = xz
+${finer_diagnostics_comment}lev1y.base_geometry = level_1
+${finer_diagnostics_comment}lev1y.diag_type = yz
+${finer_diagnostics_ion_comment}lev1x.field_data = Ez ExmBy EypBx rho rho_electrons rho_ions jz_beam
+${finer_diagnostics_ion_comment}lev1y.field_data = Ez ExmBy EypBx rho rho_electrons rho_ions jz_beam
 diagnostic.field_data = Ez ExmBy EypBx rho jz_beam
 
 hipace.deposit_rho = true

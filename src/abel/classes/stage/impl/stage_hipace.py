@@ -97,6 +97,12 @@ class StageHipace(Stage):
     do_spin_tracking : bool, optional
         Flag for enabling particle spin tracking. Defaults to ``False``.
 
+    finer_diagnostics : bool, optional
+        If ``True`` (and ``mesh_refinement=True``), also output 2D ``xz`` and
+        ``yz`` field diagnostics on mesh-refinement level 1 (``lev1x``,
+        ``lev1y``), including individual ``rho_electrons`` and ``rho_ions``
+        when ``ion_motion=True``. Defaults to ``False``.
+
     run_path : str, optional
         Path to store plots and outputs. Defaults to ``None``.
 
@@ -113,7 +119,7 @@ class StageHipace(Stage):
     .. [1] HiPACE++ User Guide, https://hipace.readthedocs.io/
     """
     
-    def __init__(self, length=None, nom_energy_gain=None, plasma_density=None, driver_source=None, ramp_beta_mag=None, keep_data=False, save_drivers=False, output=None, ion_motion=True, ion_species='H', beam_ionization=True, radiation_reaction=False, num_nodes=1, num_cell_xy=511, driver_only=False, plasma_density_from_file=None, no_plasma=False, external_focusing=False, external_focusing_longitudinal=0, mesh_refinement=True, do_spin_tracking=False, test_particle_source=None, run_path=None):
+    def __init__(self, length=None, nom_energy_gain=None, plasma_density=None, driver_source=None, ramp_beta_mag=None, keep_data=False, save_drivers=False, output=None, ion_motion=True, ion_species='H', beam_ionization=True, radiation_reaction=False, num_nodes=1, num_cell_xy=511, driver_only=False, plasma_density_from_file=None, no_plasma=False, external_focusing=False, external_focusing_longitudinal=0, mesh_refinement=True, do_spin_tracking=False, test_particle_source=None, finer_diagnostics=False, run_path=None):
         """
         The constructor for the ``StageHipace`` class.
 
@@ -235,6 +241,7 @@ class StageHipace(Stage):
         self.beam_ionization = beam_ionization
         self.radiation_reaction = radiation_reaction
         self.do_spin_tracking = do_spin_tracking
+        self.finer_diagnostics = finer_diagnostics
 
         # other
         self.run_path = run_path
@@ -291,7 +298,7 @@ class StageHipace(Stage):
                 self._external_focusing_gradient = 0
             elif self._external_focusing_gradient is None:
                 num_half_oscillations = 1
-                driver_energy = self.driver_source.energy if self.driver_source is not None else driver_incoming.energy()
+                driver_energy = self.driver_source.energy if (self.driver_source is not None and self.driver_source.energy is not None) else driver_incoming.energy()
                 self._external_focusing_gradient = driver_energy/SI.c*(num_half_oscillations*np.pi/self.get_length())**2  # [T/m]
         elif self.external_focusing is None:
             self._external_focusing_gradient = 0
@@ -388,7 +395,7 @@ class StageHipace(Stage):
         # input file
         filename_input = 'input_file_stage' + str(self.stage_number)
         path_input = tmpfolder + filename_input
-        hipace_write_inputs(path_input, filename_beam, filename_driver, self.plasma_density, self.num_steps, time_step, box_range_z, box_size_xy, ion_motion=self.ion_motion, ion_species=self.ion_species, beam_ionization=self.beam_ionization, radiation_reaction=self.radiation_reaction, output_period=output_period, num_cell_xy=self.num_cell_xy, num_cell_z=num_cell_z, driver_only=self.driver_only, density_table_file=density_table_file, no_plasma=self.no_plasma, external_focusing_gradient=self._external_focusing_gradient, external_focusing_longitudinal=self.external_focusing_longitudinal, mesh_refinement=self.mesh_refinement, do_spin_tracking=self.do_spin_tracking, filename_test_particle=filename_test_particle)
+        hipace_write_inputs(path_input, filename_beam, filename_driver, self.plasma_density, self.num_steps, time_step, box_range_z, box_size_xy, ion_motion=self.ion_motion, ion_species=self.ion_species, beam_ionization=self.beam_ionization, radiation_reaction=self.radiation_reaction, output_period=output_period, num_cell_xy=self.num_cell_xy, num_cell_z=num_cell_z, driver_only=self.driver_only, density_table_file=density_table_file, no_plasma=self.no_plasma, external_focusing_gradient=self._external_focusing_gradient, external_focusing_longitudinal=self.external_focusing_longitudinal, mesh_refinement=self.mesh_refinement, do_spin_tracking=self.do_spin_tracking, filename_test_particle=filename_test_particle, finer_diagnostics=self.finer_diagnostics)
         
         
         ## RUN SIMULATION
@@ -503,7 +510,7 @@ class StageHipace(Stage):
             evol.bunch_length = read_insitu_diagnostics.position_std(average_data, direction='z')
             evol.emit_nx = read_insitu_diagnostics.emittance_x(average_data)
             evol.emit_ny = read_insitu_diagnostics.emittance_y(average_data)
-            evol.plasma_density = self.get_plasma_density(evol.location)
+            evol.plasma_density = self.get_plasma_density(all_data['time']*SI.c)
 
             # add spin information
             if '[sx]' in np.dtype(average_data.dtype).names:
@@ -584,8 +591,11 @@ class StageHipace(Stage):
             # TODO: add normalized amplitude
 
         # delete or move data
-        if self.keep_data:
-            destination_path = runnable.shot_path() + 'stage_' + str(beam0.stage_number) + os.sep + 'insitu'
+        if self.keep_data and runnable is not None:
+            destination_path = os.path.join(runnable.shot_path(), 'stage_' + str(beam0.stage_number), 'insitu')
+            os.makedirs(os.path.dirname(destination_path), exist_ok=True)
+            if os.path.exists(destination_path):
+                shutil.rmtree(destination_path)
             shutil.move(insitu_path, destination_path)
 
     def __extract_test_particle_evolution(self, tmpfolder, beam0):
@@ -608,8 +618,9 @@ class StageHipace(Stage):
         self.test_particle_evolution.z = average_data['[z]']
         self.test_particle_evolution.x = average_data['[x]']
         self.test_particle_evolution.y = average_data['[y]']
-        self.test_particle_evolution.xp = average_data['[ux]']/average_data['[uz]']
-        self.test_particle_evolution.yp = average_data['[uy]']/average_data['[uz]']
+        with np.errstate(divide='ignore', invalid='ignore'):
+            self.test_particle_evolution.xp = average_data['[ux]']/average_data['[uz]']
+            self.test_particle_evolution.yp = average_data['[uy]']/average_data['[uz]']
         
         
     def __extract_initial_middle_and_final_step(self, tmpfolder, beam0, runnable):
@@ -630,11 +641,16 @@ class StageHipace(Stage):
             return field_arr, meta.imshow_extent
 
         def _extract_step_densities(step_struct, iteration):
+            iter_idx = int(np.where(ts.iterations == iteration)[0][0])
+            s_local = float(ts.t[iter_idx] * SI.c)
+            n0_local = 0.0 if (self.no_plasma or self.plasma_density is None) else float(self.get_plasma_density(s_local))
+            step_struct.location = beam0.location + s_local
+
             # xz plane (lev0x or single diagnostic)
             rho_p, meta_p = ts.get_field(field='rho' + suffix, iteration=iteration)
             rho_p, ext_p = _orient_to_transverse_z(rho_p, meta_p)
             step_struct.plasma.density.extent = ext_p
-            step_struct.plasma.density.rho = -(rho_p/SI.e - self.plasma_density)
+            step_struct.plasma.density.rho = -(rho_p/SI.e - n0_local)
 
             jz_b, meta_b = ts.get_field(field='jz_beam' + suffix, iteration=iteration)
             jz_b, ext_b = _orient_to_transverse_z(jz_b, meta_b)
@@ -646,7 +662,7 @@ class StageHipace(Stage):
                 rho_py, meta_py = ts.get_field(field='rho_lev0y', iteration=iteration)
                 rho_py, ext_py = _orient_to_transverse_z(rho_py, meta_py)
                 step_struct.plasma.density_yz.extent = ext_py
-                step_struct.plasma.density_yz.rho = -(rho_py/SI.e - self.plasma_density)
+                step_struct.plasma.density_yz.rho = -(rho_py/SI.e - n0_local)
 
                 jz_by, meta_by = ts.get_field(field='jz_beam_lev0y', iteration=iteration)
                 jz_by, ext_by = _orient_to_transverse_z(jz_by, meta_by)
@@ -680,8 +696,11 @@ class StageHipace(Stage):
             self.middle.n_step = middle_step
         
         # delete or move data
-        if self.keep_data:
-            destination_path = runnable.shot_path() + 'stage_' + str(beam0.stage_number)
+        if self.keep_data and runnable is not None:
+            destination_path = os.path.join(runnable.shot_path(), 'stage_' + str(beam0.stage_number), 'hdf5')
+            os.makedirs(os.path.dirname(destination_path), exist_ok=True)
+            if os.path.exists(destination_path):
+                shutil.rmtree(destination_path)
             shutil.move(source_path, destination_path)
 
     

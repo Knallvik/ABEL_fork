@@ -4,7 +4,7 @@
 # Affiliations: 1) University of Oslo, 2) LBNL
 # License: GPL-3.0-or-later
 
-import os, subprocess, time, sys
+import os, subprocess, time, sys, warnings
 import numpy as np
 import scipy.constants as SI
 from string import Template
@@ -15,7 +15,7 @@ from tqdm import tqdm
 from abel.utilities.plasma_physics import k_p
 
 # write the HiPACE++ input script to file
-def hipace_write_inputs(filename_input, filename_beam, filename_driver, plasma_density, num_steps, time_step, box_range_z, box_size_xy, output_period=None, ion_motion=True, ion_species='H', radiation_reaction=False, beam_ionization=True, num_cell_xy=511, num_cell_z=512, driver_only=False, density_table_file=None, no_plasma=False, external_focusing_gradient=0, mesh_refinement=False, do_spin_tracking=False, external_focusing_longitudinal=0, filename_test_particle=None):
+def hipace_write_inputs(filename_input, filename_beam, filename_driver, plasma_density, num_steps, time_step, box_range_z, box_size_xy, output_period=None, ion_motion=True, ion_species='H', radiation_reaction=False, beam_ionization=True, num_cell_xy=511, num_cell_z=512, driver_only=False, density_table_file=None, no_plasma=False, external_focusing_gradient=0, mesh_refinement=False, do_spin_tracking=False, external_focusing_longitudinal=0, filename_test_particle=None, finer_diagnostics=False):
     """
     Write a HiPACE++ input script to file based on a provided template and 
     simulation parameters.
@@ -99,6 +99,12 @@ def hipace_write_inputs(filename_input, filename_beam, filename_driver, plasma_d
 
     do_spin_tracking : bool, optional
         Enable spin tracking for polarized beams. Defaults to ``False``.
+
+    finer_diagnostics : bool, optional
+        When ``True`` and ``mesh_refinement=True``, also write 2D ``xz`` and
+        ``yz`` slice diagnostics on ``base_geometry = level_1`` (``lev1x``,
+        ``lev1y``), including ``rho_electrons`` and ``rho_ions`` when
+        ``ion_motion=True`` and ``no_plasma=False``. Defaults to ``False``.
 
     Returns
     -------
@@ -188,6 +194,18 @@ def hipace_write_inputs(filename_input, filename_beam, filename_driver, plasma_d
     else:
         mesh_refinement_maxlevel = 1
         mesh_refinement_comment = ''
+
+    # finer MR level-1 slice diagnostics (lev1x, lev1y)
+    if finer_diagnostics and mesh_refinement:
+        diagnostic_names = 'lev0x lev0y lev1x lev1y'
+        finer_diagnostics_comment = ''
+        finer_diagnostics_ion_comment = '' if (ion_motion and not no_plasma) else '#'
+    else:
+        if finer_diagnostics and not mesh_refinement:
+            warnings.warn("finer_diagnostics=True requires mesh_refinement=True; ignoring finer_diagnostics.")
+        diagnostic_names = 'lev0x lev0y'
+        finer_diagnostics_comment = '#'
+        finer_diagnostics_ion_comment = '#'
     
     # define inputs
     inputs = {'num_cell_x': int(num_cell_xy), 
@@ -218,14 +236,17 @@ def hipace_write_inputs(filename_input, filename_beam, filename_driver, plasma_d
               'density_comment2': density_comment2,
               'ion_species': ion_species,
               'beam_ionization': int(beam_ionization),
-              'external_focusing_radial': abs(external_focusing_gradient),
+              'external_focusing_radial': external_focusing_gradient,
               'external_focusing_radial_comment': external_focusing_radial_comment,
               'external_focusing_longitudinal': external_focusing_longitudinal,
               'external_focusing_longitudinal_comment': external_focusing_longitudinal_comment,
               'filename_beam': filename_beam,
               'filename_driver': filename_driver,
               'filename_test_particle': filename_test_particle,
-              'test_particle_comment': test_particle_comment}
+              'test_particle_comment': test_particle_comment,
+              'diagnostic_names': diagnostic_names,
+              'finer_diagnostics_comment': finer_diagnostics_comment,
+              'finer_diagnostics_ion_comment': finer_diagnostics_ion_comment}
 
     # fill in template file
     with open(filename_input_template, 'r') as fin, open(filename_input, 'w') as fout:

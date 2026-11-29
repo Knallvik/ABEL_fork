@@ -12,7 +12,7 @@ from abel.classes.source.source import Source
 from abel.classes.source.impl.source_capsule import SourceCapsule
 from abel.classes.beamline.impl.driver_complex import DriverComplex
 import numpy as np
-import copy, warnings
+import os, copy, warnings
 import scipy.constants as SI
 from types import SimpleNamespace
 from abel.utilities.plasma_physics import beta_matched
@@ -1852,11 +1852,12 @@ class Stage(Trackable, CostModeled):
         axs[0,1].set_ylim(0, abs(evol.charge[0]) * 1.3 * 1e9)
         
         # plot normalized emittance
-        axs[0,2].plot(evol.location, evol.emit_ny*1e6, color=col2)
-        axs[0,2].plot(evol.location, evol.emit_nx*1e6, color=col1)
+        axs[0,2].plot(evol.location, evol.emit_nx*1e6, color=col1, label='x')
+        axs[0,2].plot(evol.location, evol.emit_ny*1e6, color=col2, label='y')
         axs[0,2].set_ylabel('Emittance, rms [mm mrad]')
         axs[0,2].set_xlim(long_limits)
         axs[0,2].set_yscale('log')
+        axs[0,2].legend()
         
         # plot energy spread
         axs[1,0].plot(evol.location, evol.rel_energy_spread*1e2, color=col1)
@@ -1872,14 +1873,15 @@ class Stage(Trackable, CostModeled):
         axs[1,1].set_xlim(long_limits)
 
         # plot beta function
-        axs[1,2].plot(evol.location, evol.beta_y*1e3, color=col2)  
-        axs[1,2].plot(evol.location, evol.beta_x*1e3, color=col1)
+        axs[1,2].plot(evol.location, evol.beta_x*1e3, color=col1, label='x')
+        axs[1,2].plot(evol.location, evol.beta_y*1e3, color=col2, label='y')
         axs[1,2].set_ylabel('Beta function [mm]')
         axs[1,2].set_xlabel(long_label)
         axs[1,2].set_xlim(long_limits)
         axs[1,2].set_yscale('log')
+        axs[1,2].legend()
         
-        # plot longitudinal offset
+        # plot plasma density
         axs[2,0].plot(evol.location, evol.plasma_density / 1e6, color=col1)
         axs[2,0].set_ylabel(r'Plasma density [$\mathrm{cm}^{-3}$]')
         axs[2,0].set_xlabel(long_label)
@@ -1894,11 +1896,12 @@ class Stage(Trackable, CostModeled):
         
         # plot transverse offset
         axs[2,2].plot(evol.location, np.zeros(evol.location.shape), ':', color=col0)
-        axs[2,2].plot(evol.location, evol.y*1e6, color=col2)  
-        axs[2,2].plot(evol.location, evol.x*1e6, color=col1)
+        axs[2,2].plot(evol.location, evol.x*1e6, color=col1, label='x')
+        axs[2,2].plot(evol.location, evol.y*1e6, color=col2, label='y')
         axs[2,2].set_ylabel(r'Transverse offset [$\mathrm{\mu}$m]')
         axs[2,2].set_xlabel(long_label)
         axs[2,2].set_xlim(long_limits)
+        axs[2,2].legend()
 
 
         if self.stage_number is not None:
@@ -1991,29 +1994,42 @@ class Stage(Trackable, CostModeled):
 
 
     # ==================================================  
-    def plot_wakefield(self):
+    def plot_wakefield(self, step='initial'):
         """
         Plot the longitudinal wakefield and beam current of the stage.
-        
-        Plots both the initial quantities and, if available, the final 
-        quantities after beam propagation.
+
+        Parameters
+        ----------
+        step : str, optional
+            Which snapshot to plot: ``'initial'`` (default, overlaid with
+            faint ``'final'`` if available), ``'middle'``, or ``'final'``.
         """
 
         from matplotlib import pyplot as plt
-        
-        if self.initial is None:
-            print('Stage::plot_wakefield(): No data.')
+
+        step_key = str(step).lower()
+        if step_key not in ('initial', 'middle', 'final'):
+            raise ValueError(f"Invalid step '{step}'. Expected 'initial', 'middle', or 'final'.")
+
+        step_struct = getattr(self, step_key, None)
+        if step_struct is None:
+            print(f'Stage::plot_wakefield(): No {step_key} data.')
             return
-        
+
         # extract wakefield if not already existing
-        if not hasattr(self.initial.plasma.wakefield.onaxis, 'Ezs'):
-            print('Stage::plot_wakefield(): No wakefield data.')
+        if not hasattr(step_struct.plasma.wakefield.onaxis, 'Ezs'):
+            print(f'Stage::plot_wakefield(): No {step_key} wakefield data.')
             return
-        if not hasattr(self.initial.beam.current, 'Is'):
+
+        # choose matching beam current profile (middle falls back to initial)
+        current_struct = step_struct.beam.current if hasattr(step_struct.beam.current, 'Is') else (
+            self.initial.beam.current if (self.initial is not None and hasattr(self.initial.beam.current, 'Is')) else None
+        )
+        if current_struct is None:
             print('Stage::plot_wakefield(): No beam current data.')
             return
 
-        # preprate plot
+        # prepare plot
         fig, axs = plt.subplots(2, 1)
         fig.set_figwidth(CONFIG.plot_width_default*0.7)
         fig.set_figheight(CONFIG.plot_width_default*1)
@@ -2023,29 +2039,44 @@ class Stage(Trackable, CostModeled):
         af = 0.1
         
         # extract wakefields and beam currents
-        zs0 = self.initial.plasma.wakefield.onaxis.zs
-        Ezs0 = self.initial.plasma.wakefield.onaxis.Ezs
-        has_final = self.final is not None and hasattr(self.final, 'plasma.wakefield.onaxis.zs') and hasattr(self.final, 'plasma.wakefield.onaxis.Ezs')
+        zs0 = step_struct.plasma.wakefield.onaxis.zs
+        Ezs0 = step_struct.plasma.wakefield.onaxis.Ezs
+        has_final = (
+            step_key == 'initial'
+            and self.final is not None
+            and hasattr(self.final.plasma.wakefield.onaxis, 'zs')
+            and hasattr(self.final.plasma.wakefield.onaxis, 'Ezs')
+        )
 
         if has_final:
             zs = self.final.plasma.wakefield.onaxis.zs
             Ezs = self.final.plasma.wakefield.onaxis.Ezs
-        zs_I = self.initial.beam.current.zs
-        Is = self.initial.beam.current.Is
+        zs_I = current_struct.zs
+        Is = current_struct.Is
 
-        # find field at the driver and beam
+        # compute sensible y-limits (works for both 2-bunch and single-beam modes)
+        Ez_min = float(np.min(Ezs0))
+        Ez_max = float(np.max(Ezs0))
         z_mid = zs_I.min() + (zs_I.max()-zs_I.min())*0.3
-        mask = zs_I < z_mid
-        zs_masked = zs_I[mask]
-        z_beam = zs_masked[np.abs(Is[mask]).argmax()]
-        Ez_driver = Ezs0[zs0 > z_mid].max()
-        Ez_beam = np.interp(z_beam, zs0, Ezs0)
+        mask_I = zs_I < z_mid
+        mask_z = zs0 > z_mid
+        if np.any(mask_I) and np.any(mask_z):
+            z_beam = zs_I[mask_I][np.abs(Is[mask_I]).argmax()]
+            Ez_driver = float(Ezs0[mask_z].max())
+            Ez_beam = float(np.interp(z_beam, zs0, Ezs0))
+            ylim_bottom = min(-1.7*max(abs(Ez_beam), abs(Ez_driver)), 1.15*Ez_min)
+            ylim_top = max(1.3*max(Ez_driver, 0.0), 1.15*Ez_max)
+        else:
+            ylim_bottom = 1.15*Ez_min
+            ylim_top = 1.15*Ez_max
+        if ylim_bottom == ylim_top:
+            ylim_bottom, ylim_top = -1e9, 1e9
         
         # get wakefield
         axs[0].plot(zs0*1e6, np.zeros(zs0.shape), '-', color=col0)
-        if self.nom_energy_gain is not None:
+        if self.nom_energy_gain is not None and self.length_flattop is not None and self.length_flattop > 0:
             axs[0].plot(zs0*1e6, -self.nom_energy_gain/self.length_flattop*np.ones(zs0.shape)/1e9, ':', color=col2)
-        if self.driver_source is not None:  # A ramp may not have a driver source
+        if self.driver_source is not None and self.length_flattop is not None and self.length_flattop > 0:  # A ramp may not have a driver source
             driver_source = self.get_actual_driver_source()
             if driver_source.energy is not None:
                 Ez_driver_max = driver_source.energy/self.length_flattop
@@ -2057,7 +2088,10 @@ class Stage(Trackable, CostModeled):
         axs[0].set_ylabel('Longitudinal electric field [GV/m]')
         zlims = [min(zs0)*1e6, max(zs0)*1e6]
         axs[0].set_xlim(zlims)
-        axs[0].set_ylim(bottom=-1.7*np.max([np.abs(Ez_beam), Ez_driver])/1e9, top=1.3*Ez_driver/1e9)
+        axs[0].set_ylim(bottom=ylim_bottom/1e9, top=ylim_top/1e9)
+        if step_key != 'initial':
+            loc_str = f" (s = {step_struct.location:.2f} m)" if hasattr(step_struct, 'location') else ''
+            axs[0].set_title(f"{step_key.capitalize()} step{loc_str}")
         
         # plot beam current
         axs[1].fill(np.concatenate((zs_I, np.flip(zs_I)))*1e6, np.concatenate((-Is, np.zeros(Is.shape)))/1e3, color=col1, alpha=af)
@@ -2099,13 +2133,23 @@ class Stage(Trackable, CostModeled):
         zs_I = self.final.beam.current.zs
         Is = self.final.beam.current.Is
 
-        # find field at the driver and beam
+        # compute sensible y-limits (works for both 2-bunch and single-beam modes)
+        Ez_min = float(np.min(Ezs0))
+        Ez_max = float(np.max(Ezs0))
         z_mid = zs_I.min() + (zs_I.max()-zs_I.min())*0.3
-        mask = zs_I < z_mid
-        zs_masked = zs_I[mask]
-        z_beam = zs_masked[np.abs(Is[mask]).argmax()]
-        Ez_driver = Ezs0[zs0 > z_mid].max()
-        Ez_beam = np.interp(z_beam, zs0, Ezs0)
+        mask_I = zs_I < z_mid
+        mask_z = zs0 > z_mid
+        if np.any(mask_I) and np.any(mask_z):
+            z_beam = zs_I[mask_I][np.abs(Is[mask_I]).argmax()]
+            Ez_driver = float(Ezs0[mask_z].max())
+            Ez_beam = float(np.interp(z_beam, zs0, Ezs0))
+            ylim_bottom = min(-1.7*max(abs(Ez_beam), abs(Ez_driver)), 1.15*Ez_min)
+            ylim_top = max(1.3*max(Ez_driver, 0.0), 1.15*Ez_max)
+        else:
+            ylim_bottom = 1.15*Ez_min
+            ylim_top = 1.15*Ez_max
+        if ylim_bottom == ylim_top:
+            ylim_bottom, ylim_top = -1e9, 1e9
         
         # get wakefield
         axs[0].plot(zs0*1e6, np.zeros(zs0.shape), '-', color=col0)
@@ -2123,7 +2167,7 @@ class Stage(Trackable, CostModeled):
         axs[0].set_ylabel('Longitudinal electric field [GV/m]')
         zlims = [min(zs0)*1e6, max(zs0)*1e6]
         axs[0].set_xlim(zlims)
-        axs[0].set_ylim(bottom=-1.7*np.max([np.abs(Ez_beam), Ez_driver])/1e9, top=1.3*Ez_driver/1e9)
+        axs[0].set_ylim(bottom=ylim_bottom/1e9, top=ylim_top/1e9)
         
         # plot beam current
         axs[1].fill(np.concatenate((zs_I, np.flip(zs_I)))*1e6, np.concatenate((-Is, np.zeros(Is.shape)))/1e3, color=col1, alpha=af)
@@ -2231,8 +2275,14 @@ class Stage(Trackable, CostModeled):
             # If middle step exists, extract it
             elif i==1 and has_middle_step == True:
                 data_struct = self.middle
-                evol = self.evolution.beam if hasattr(self.evolution.beam, 'location') else self.evolution.driver
-                title = f"s = {evol.location[self.middle.n_step]:.2f} m"
+                if hasattr(self.middle, 'location'):
+                    title = f"s = {self.middle.location:.2f} m"
+                else:
+                    evol = self.evolution.beam if hasattr(self.evolution.beam, 'location') else self.evolution.driver
+                    if hasattr(evol, 'location') and hasattr(self.middle, 'n_step') and 0 <= self.middle.n_step < len(evol.location):
+                        title = f"s = {evol.location[self.middle.n_step]:.2f} m"
+                    else:
+                        title = 'Middle step'
             # If middle step does not exist, simply plot final step
             elif i==1 and has_middle_step == False:
                 data_struct = self.final
@@ -2249,26 +2299,11 @@ class Stage(Trackable, CostModeled):
             Ezs0 = data_struct.plasma.wakefield.onaxis.Ezs
             rho0_plasma = plasma_dens.rho
             rho0_beam = beam_dens.rho
-
-            # find field at the driver and beam
-            if i==0:
-                zs_I = self.initial.beam.current.zs
-                Is = self.initial.beam.current.Is
-                z_mid = zs_I.max()-(zs_I.max()-zs_I.min())*0.3
-                z_beam = zs_I[np.abs(Is[zs_I < z_mid]).argmax()]
-                Ez_beam = np.interp(z_beam, zs0, Ezs0)
-                try:
-                    Ez_driver = Ezs0[zs0 > z_mid].max()
-                except Exception as e:
-                    print(e)
-                    Ez_driver = Ez_beam
-                Ezmax = 2.3*1.7*np.max([np.abs(Ez_driver), np.abs(Ez_beam)])
             
             # plot on-axis wakefield and axes
             ax2 = ax1.twinx()
             ax2.plot(zs0*1e6, Ezs0/1e9, color = 'black')
             ax2.set_ylabel(r'$E_{z}$' ' [GV/m]')
-            #ax2.set_ylim(bottom=-Ezmax/1e9, top=Ezmax/1e9)
             axpos = ax1.get_position()
             pad_fraction = 0.13  # Fraction of the figure width to use as padding between the ax and colorbar
             cbar_width_fraction = 0.015  # Fraction of the figure width for the colorbar width
@@ -2276,15 +2311,20 @@ class Stage(Trackable, CostModeled):
             # create colorbar axes based on the relative position and size
             if show_beam:
                 cax1 = fig.add_axes([axpos.x1 + pad_fraction, axpos.y0, cbar_width_fraction, axpos.height])
-            cax2 = fig.add_axes([axpos.x1 + pad_fraction + cbar_width_fraction, axpos.y0, cbar_width_fraction, axpos.height])
-            cax3 = fig.add_axes([axpos.x1 + pad_fraction + 2*cbar_width_fraction, axpos.y0, cbar_width_fraction, axpos.height])
+                cax2 = fig.add_axes([axpos.x1 + pad_fraction + cbar_width_fraction, axpos.y0, cbar_width_fraction, axpos.height])
+                cax3 = fig.add_axes([axpos.x1 + pad_fraction + 2*cbar_width_fraction, axpos.y0, cbar_width_fraction, axpos.height])
+                cbar_label = r'Beam/plasma-electron/ion density [$\mathrm{cm^{-3}}$]'
+            else:
+                cax2 = fig.add_axes([axpos.x1 + pad_fraction, axpos.y0, cbar_width_fraction, axpos.height])
+                cax3 = fig.add_axes([axpos.x1 + pad_fraction + cbar_width_fraction, axpos.y0, cbar_width_fraction, axpos.height])
+                cbar_label = r'Plasma-electron/ion density [$\mathrm{cm^{-3}}$]'
             clims = np.array([1e-2, 1e3])*self.plasma_density
             
             # plot plasma ions
             p_ions = ax1.imshow(-rho0_plasma/1e6, extent=extent*1e6, norm=LogNorm(), origin='lower', cmap='Greens', alpha=np.array(-rho0_plasma>clims.min(), dtype=float), aspect=aspect)
             p_ions.set_clim(clims/1e6)
             cb_ions = plt.colorbar(p_ions, cax=cax3)
-            cb_ions.set_label(label=r'Beam/plasma-electron/ion density [$\mathrm{cm^{-3}}$]', size=10)
+            cb_ions.set_label(label=cbar_label, size=10)
             cb_ions.ax.tick_params(axis='y',which='both', direction='in')
             
             # plot plasma electrons
@@ -2316,7 +2356,12 @@ class Stage(Trackable, CostModeled):
             
         # save the figure
         if savefig is not None:
-            fig.savefig(str(savefig), format="pdf", bbox_inches="tight")
+            savefig_str = str(savefig)
+            _, ext = os.path.splitext(savefig_str)
+            save_kwargs = {"bbox_inches": "tight"}
+            if not ext:
+                save_kwargs["format"] = "pdf"
+            fig.savefig(savefig_str, **save_kwargs)
         
         return
     
